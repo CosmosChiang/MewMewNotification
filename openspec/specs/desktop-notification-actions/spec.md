@@ -1,7 +1,8 @@
 # desktop-notification-actions Specification
 
 ## Purpose
-TBD - created by archiving change formalize-and-verify-desktop-notification-actions. Update Purpose after archive.
+Desktop notifications let users open Redmine issues, mark them as read, or reach the inbox for a batch. Notification actions validate the active profile and issue URL before opening an issue, and expire stored mappings when they are no longer needed.
+
 ## Requirements
 ### Requirement: Desktop notification mappings are profile scoped and bounded
 Every actionable desktop notification MUST use an opaque ID mapped in local storage to its profile, retained notification record, type, validated issue URL and expiry, and the mapping collection MUST be bounded.
