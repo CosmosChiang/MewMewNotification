@@ -8,5 +8,14 @@ for (const [locale, entry] of Object.entries(data.locales)) {
   entry.scenes.forEach((scene, index) => sections.push(`${index + 1}. ${scene.caption}`));
   sections.push('');
 }
-fs.writeFileSync(path.resolve(__dirname, '..', 'docs', 'webstore-listing.md'), `${sections.join('\n').trimEnd()}\n`);
-console.log('Generated docs/webstore-listing.md');
+const output = path.resolve(__dirname, '..', 'docs', 'webstore-listing.md');
+const content = `${sections.join('\n').trimEnd()}\n`;
+if (process.argv.includes('--check')) {
+  if (!fs.existsSync(output) || fs.readFileSync(output, 'utf8').replace(/\r\n/g, '\n') !== content) {
+    throw new Error('Web Store listing copy is out of date. Run npm run webstore:copy.');
+  }
+  console.log('Web Store listing copy matches its source');
+} else {
+  fs.writeFileSync(output, content);
+  console.log('Generated docs/webstore-listing.md');
+}

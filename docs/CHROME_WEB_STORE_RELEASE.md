@@ -4,6 +4,8 @@ The localized Chrome Web Store source is `docs/webstore-screenshots/source/listi
 
 ## Regenerate and review
 
+Fetch the committed PNG files with `git lfs pull` before validating a fresh checkout. To regenerate the copy and media for a listing update, run the following commands.
+
 ```powershell
 npm run webstore:copy
 npm run webstore:screenshots
@@ -14,7 +16,7 @@ Review `docs/webstore-listing.md` and all five PNG files for each locale under `
 
 ## Upload checklist
 
-- [ ] Developer Dashboard package version matches `manifest.json` and `package.json`.
+- [ ] Developer Dashboard package version matches `manifest.json`, `package.json`, and the localized listing source.
 - [ ] Upload `dist/mewmew-notification-extension.zip` only after `npm run package:validate` succeeds.
 - [ ] Short description, detailed description, release notes, and five captions are copied from the matching locale section in `docs/webstore-listing.md`.
 - [ ] Five screenshots named `mewmewnotification-webstore-<locale>-1.png` through `-5.png` are uploaded to the matching localized listing.

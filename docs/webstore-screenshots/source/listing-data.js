@@ -3,7 +3,7 @@
   if (typeof module === 'object' && module.exports) module.exports = data;
   root.MEWMEW_STORE_LISTING = data;
 }(typeof globalThis !== 'undefined' ? globalThis : this, () => ({
-  version: '1.5.0',
+  version: '1.5.4',
   locales: {
     en: {
       name: 'English',
@@ -18,7 +18,7 @@
         '• API keys stay in local extension storage and are never synchronized across devices',
         '• English, Traditional Chinese, Simplified Chinese, and Japanese interfaces'
       ],
-      releaseNotes: 'Version 1.5.0 adds a searchable notification inbox, change digests, quiet hours, bundled updates, safer profile-isolated state, local-only credential storage, improved accessibility, and hardened desktop notification actions.',
+      releaseNotes: 'Version 1.5.4 improves notification sync and keeps local API keys tied to their Redmine server. The inbox shows when a reply needs verification before you send it again.',
       scenes: [
         { title: 'Your Redmine inbox, organized', body: 'Search retained updates and switch between Unread, Read, and All views without losing useful history.', chips: ['Search', 'Unread / Read / All', 'Badge count'], caption: 'Searchable Redmine notification inbox with unread, read, and all views.' },
         { title: 'See exactly what changed', body: 'Change digests highlight subject, status, priority, and assignee updates at a glance.', chips: ['Change digest', 'Bundled updates', 'Clear context'], caption: 'Issue cards summarize important Redmine field changes.' },
@@ -40,7 +40,7 @@
         '• API key 僅保存在擴充功能本機儲存空間，不會跨裝置同步',
         '• 支援英文、繁體中文、簡體中文與日文介面'
       ],
-      releaseNotes: '1.5.0 新增可搜尋通知收件匣、變更摘要、安靜時段與通知合併，並強化 Profile 狀態隔離、本機憑證儲存、無障礙操作及桌面通知安全性。',
+      releaseNotes: '1.5.4 改善通知同步，並將本機 API 金鑰綁定至對應的 Redmine 伺服器。若回覆結果不明，收件匣會提醒你先確認再重送。',
       scenes: [
         { title: 'Redmine 通知井然有序', body: '搜尋保留的更新，並在未讀、已讀與全部檢視間切換，不遺失重要紀錄。', chips: ['快速搜尋', '未讀／已讀／全部', '徽章計數'], caption: '可搜尋的 Redmine 通知收件匣，支援未讀、已讀與全部檢視。' },
         { title: '一眼看懂哪裡改變', body: '變更摘要清楚標示主旨、狀態、優先度與負責人的更新。', chips: ['變更摘要', '合併更新', '清楚脈絡'], caption: 'Issue 卡片集中顯示重要 Redmine 欄位變更。' },
@@ -62,7 +62,7 @@
         '• API 密钥仅保存在扩展程序本地存储中，不会跨设备同步',
         '• 支持英语、繁体中文、简体中文和日语界面'
       ],
-      releaseNotes: '1.5.0 新增可搜索通知收件箱、变更摘要、勿扰时段和通知合并，并强化配置状态隔离、本地凭据存储、无障碍操作及桌面通知安全性。',
+      releaseNotes: '1.5.4 改善通知同步，并将本地 API 密钥绑定至对应的 Redmine 服务器。如果回复结果不明确，收件箱会提示先核实再重发。',
       scenes: [
         { title: 'Redmine 通知井然有序', body: '搜索保留的更新，并在未读、已读和全部视图之间切换，不错过重要记录。', chips: ['快速搜索', '未读／已读／全部', '徽标计数'], caption: '可搜索的 Redmine 通知收件箱，支持未读、已读和全部视图。' },
         { title: '一眼看懂哪些内容改变', body: '变更摘要清楚标示主题、状态、优先级和负责人的更新。', chips: ['变更摘要', '合并更新', '清晰脉络'], caption: '问题卡片集中显示重要 Redmine 字段变更。' },
@@ -84,7 +84,7 @@
         '• API キーは拡張機能のローカルストレージだけに保存され、端末間で同期されません',
         '• 英語、繁体字中国語、簡体字中国語、日本語に対応'
       ],
-      releaseNotes: '1.5.0 では検索対応の通知受信トレイ、変更ダイジェスト、通知しない時間帯、更新統合に加え、プロファイル分離、ローカル認証情報、アクセシビリティ、デスクトップ通知操作を強化しました。',
+      releaseNotes: '1.5.4 では通知の同期を改善し、ローカルの API キーを対応する Redmine サーバーに紐付けました。返信の結果が不明な場合は、再送信の前に確認を促します。',
       scenes: [
         { title: 'Redmine 通知を整理', body: '保存された更新を検索し、未読、既読、すべてを切り替えて大切な履歴を確認できます。', chips: ['検索', '未読／既読／すべて', 'バッジ件数'], caption: '未読、既読、すべてを切り替えられる Redmine 通知受信トレイ。' },
         { title: '変更点がひと目で分かる', body: '件名、ステータス、優先度、担当者の更新を変更ダイジェストで確認できます。', chips: ['変更ダイジェスト', '更新の統合', '明確な差分'], caption: 'Redmine の重要なフィールド変更をチケットカードに表示。' },

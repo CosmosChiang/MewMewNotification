@@ -11,10 +11,10 @@ const AdmZip = require('adm-zip');
   const temp = fs.mkdtempSync(path.join(os.tmpdir(), 'mewmew-smoke-'));
   const extensionPath = path.join(temp, 'extension');
   const profilePath = path.join(temp, 'profile');
-  fs.mkdirSync(extensionPath);
-  new AdmZip(zipPath).extractAllTo(extensionPath, true);
   let context;
   try {
+    fs.mkdirSync(extensionPath);
+    new AdmZip(zipPath).extractAllTo(extensionPath, true);
     context = await chromium.launchPersistentContext(profilePath, {
       headless: true,
       channel: 'chromium',
@@ -23,18 +23,32 @@ const AdmZip = require('adm-zip');
     let worker = context.serviceWorkers()[0];
     if (!worker) worker = await context.waitForEvent('serviceworker', { timeout: 15000 });
     const extensionId = new URL(worker.url()).host;
+    const pageErrors = [];
+    context.on('page', page => page.on('pageerror', error => pageErrors.push(error)));
     const options = await context.newPage();
     await options.goto(`chrome-extension://${extensionId}/options.html`);
-    await options.waitForSelector('#redmineUrl');
+    await options.waitForSelector('#checkInterval option[value="15"]:checked', { state: 'attached' });
+    await options.locator('#notificationsTab').click();
+    await options.waitForSelector('#notifications:not([hidden])');
     const popup = await context.newPage();
     await popup.goto(`chrome-extension://${extensionId}/popup.html`);
-    await popup.waitForSelector('#notificationsList', { state: 'attached' });
-    const manifest = JSON.parse(fs.readFileSync(path.join(extensionPath, 'manifest.json'), 'utf8'));
+    await popup.waitForSelector('#loadingIndicator', { state: 'hidden' });
+    await popup.locator('#inboxReadTab').click();
+    await popup.waitForSelector('#inboxReadTab[aria-selected="true"]');
+    const { manifest, cache } = await popup.evaluate(async () => ({
+      manifest: chrome.runtime.getManifest(),
+      cache: await chrome.runtime.sendMessage({ action: 'getCachedNotifications' })
+    }));
+    if (!Array.isArray(cache?.notifications)) throw new Error('Background notification cache did not respond');
     if (!manifest.optional_host_permissions?.includes('https://*/*')) throw new Error('Optional Redmine host permission is missing');
-    process.stdout.write(`Chromium smoke OK: ${extensionId}; options/popup loaded; permissions validated\n`);
+    if (pageErrors.length) throw new AggregateError(pageErrors, 'Extension pages raised errors');
+    process.stdout.write(`Chromium smoke OK: ${extensionId}; tabs, background messages, and permissions validated\n`);
   } finally {
-    await context?.close();
-    fs.rmSync(temp, { recursive: true, force: true });
+    try {
+      await context?.close();
+    } finally {
+      fs.rmSync(temp, { recursive: true, force: true });
+    }
   }
 })().catch(error => {
   console.error(error);

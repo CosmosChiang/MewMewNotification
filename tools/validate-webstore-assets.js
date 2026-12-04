@@ -1,6 +1,7 @@
 const fs = require('node:fs');
 const path = require('node:path');
 const data = require('../docs/webstore-screenshots/source/listing-data.js');
+const { validatePngDimensions } = require('./package-extension');
 
 const root = path.resolve(__dirname, '..');
 const output = path.join(root, 'docs', 'webstore-screenshots');
@@ -10,8 +11,23 @@ const localeDir = path.join(root, '_locales');
 const expectedLocales = fs.readdirSync(localeDir).filter(name => fs.statSync(path.join(localeDir, name)).isDirectory()).sort();
 const actualLocales = Object.keys(data.locales).sort();
 const errors = [];
+let foundLfsPointer = false;
 
-if (JSON.stringify(expectedLocales) !== JSON.stringify(actualLocales)) errors.push(`Locale mismatch: manifest=${expectedLocales} listing=${actualLocales}`);
+function validateMediaFile(file, width, height) {
+  const name = path.basename(file);
+  if (!fs.existsSync(file)) {
+    errors.push(`Missing ${name}`);
+    return;
+  }
+  try {
+    validatePngDimensions(name, fs.readFileSync(file), width, height);
+  } catch (error) {
+    if (error.message.includes('Git LFS pointer')) foundLfsPointer = true;
+    errors.push(error.message);
+  }
+}
+
+if (JSON.stringify(expectedLocales) !== JSON.stringify(actualLocales)) errors.push(`Locale mismatch: extension=${expectedLocales} listing=${actualLocales}`);
 if (data.version !== manifest.version) errors.push(`Version mismatch: manifest=${manifest.version} listing=${data.version}`);
 
 for (const locale of expectedLocales) {
@@ -31,14 +47,7 @@ if (process.argv.includes('--media')) {
   const expectedFiles = new Set(expectedLocales.flatMap(locale => Array.from({ length: 5 }, (_, index) => `mewmewnotification-webstore-${locale}-${index + 1}.png`)));
   const actualFiles = fs.readdirSync(output).filter(name => name.endsWith('.png') && name.startsWith('mewmewnotification-webstore-'));
   for (const file of actualFiles) if (!expectedFiles.has(file)) errors.push(`Unexpected legacy media ${file}`);
-  for (const locale of expectedLocales) {
-    for (let scene = 1; scene <= 5; scene += 1) {
-      const file = path.join(output, `mewmewnotification-webstore-${locale}-${scene}.png`);
-      if (!fs.existsSync(file)) { errors.push(`Missing ${path.basename(file)}`); continue; }
-      const png = fs.readFileSync(file);
-      if (png.readUInt32BE(16) !== 1280 || png.readUInt32BE(20) !== 800) errors.push(`${path.basename(file)} is not 1280x800`);
-    }
-  }
+  for (const name of expectedFiles) validateMediaFile(path.join(output, name), 1280, 800);
   const promoContract = {
     'mewmewnotification-promo-small.png': [440, 280],
     'mewmewnotification-promo-marquee.png': [1400, 560]
@@ -46,12 +55,10 @@ if (process.argv.includes('--media')) {
   const actualPromoFiles = fs.readdirSync(promoOutput).filter(name => name.endsWith('.png'));
   for (const file of actualPromoFiles) if (!promoContract[file]) errors.push(`Unexpected promotional media ${file}`);
   for (const [name, [width, height]] of Object.entries(promoContract)) {
-    const file = path.join(promoOutput, name);
-    if (!fs.existsSync(file)) { errors.push(`Missing ${name}`); continue; }
-    const png = fs.readFileSync(file);
-    if (png.readUInt32BE(16) !== width || png.readUInt32BE(20) !== height) errors.push(`${name} is not ${width}x${height}`);
+    validateMediaFile(path.join(promoOutput, name), width, height);
   }
 }
 
+if (foundLfsPointer) errors.push('Run git lfs pull to download the Chrome Web Store PNG files, then rerun npm run webstore:check.');
 if (errors.length) { console.error(errors.join('\n')); process.exit(1); }
-console.log(`Web Store assets valid: ${expectedLocales.length} locales, version ${data.version}${process.argv.includes('--media') ? ', 20 screenshots, 2 promotional PNGs' : ''}`);
+console.log(`Web Store assets valid: ${expectedLocales.length} locales, version ${data.version}${process.argv.includes('--media') ? `, ${expectedLocales.length * 5} screenshots, 2 promotional PNGs` : ''}`);
