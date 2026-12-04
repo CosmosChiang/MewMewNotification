@@ -4,7 +4,7 @@ MewMewNotification stores credentials and notification state locally. A profile 
 
 ## Profile identity
 
-`profileId` is a SHA-256 digest of the normalized Redmine origin/path, verified Redmine user ID, and a random local credential binding. It never contains the API key. Changing the API key rotates the credential binding, so the new credential starts with an isolated profile even when the server and user are unchanged.
+`profileId` is a SHA-256 digest of the normalized Redmine origin/path, verified Redmine user ID, and a random local credential binding. Changing the API key or server rotates the binding. The stored binding records which server may use the local key, so a server URL received through Chrome Sync requires compatible credentials on that device.
 
 ## Local storage schema
 
@@ -14,8 +14,8 @@ At most five recent profile namespaces are retained. Cleanup never removes the a
 
 ## Action boundary
 
-Notification records and issue-action messages carry their `profileId`. Background handlers compare the request profile with the active profile before contacting Redmine. A stale card receives `profileMismatch`; no GET or PUT request is sent for that action.
+Notification records and issue-action messages carry their `profileId`. Background handlers compare the request, record, and active profile and use the verified connection throughout the operation. A stale card receives `profileMismatch` before any Redmine request for that action.
 
 ## Legacy migration
 
-Legacy global notification state is migrated only after credentials resolve to a verified profile. Valid records receive that profile ID. Malformed data is cleared, and legacy keys are removed only after the profile write succeeds. Interrupted migrations retain a retry marker and do not replace the active profile.
+Legacy notification history is eligible for import after Redmine verifies the profile and the record identifies that profile and server. Unattributed legacy state is kept in a separate local storage entry that the inbox and sync never read. A new profile starts with an empty sync cursor. After the migration writes succeed, the worker removes the original keys and records completion. Restarting between writes and cleanup resumes cleanup.
