@@ -108,8 +108,9 @@ MewMewNotification 是一款簡單易用、支援多語言的 Chrome 擴充功�
 
 - `storage`：儲存使用者設定；一般偏好可同步，API 金鑰僅保存在本機
 - `notifications`：顯示桌面通知
-- `activeTab`：開啟 Redmine 相關頁面
-- `optional_host_permissions`：只在你設定 Redmine 伺服器後，針對該 origin 要求必要的主機存取權限
+- `alarms`：定期檢查 Redmine 更新，並排程失敗後的重試
+- `background`：在 Chrome 啟用背景模式時，關閉所有瀏覽器視窗後仍可檢查 Redmine 更新並顯示通知
+- `optional_host_permissions`：設定或測試連線時，只向你要求存取指定的 Redmine 主機
 
 **⚠️ 安全提醒**: 建議優先使用 HTTPS；若使用 HTTP，擴充功能仍可連線，但會顯示紅色警告提示此連線不安全
 

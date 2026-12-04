@@ -14,7 +14,7 @@ Review `docs/webstore-listing.md` and all five PNG files for each locale under `
 
 ## Upload checklist
 
-- [ ] Developer Dashboard package version matches `manifest.json` and `package.json` (`1.5.0` for this update).
+- [ ] Developer Dashboard package version matches `manifest.json` and `package.json`.
 - [ ] Upload `dist/mewmew-notification-extension.zip` only after `npm run package:validate` succeeds.
 - [ ] Short description, detailed description, release notes, and five captions are copied from the matching locale section in `docs/webstore-listing.md`.
 - [ ] Five screenshots named `mewmewnotification-webstore-<locale>-1.png` through `-5.png` are uploaded to the matching localized listing.
@@ -23,7 +23,7 @@ Review `docs/webstore-listing.md` and all five PNG files for each locale under `
 - [ ] Promotional images are uploaded once as shared locale-neutral artwork; they contain no locale-specific copy.
 - [ ] English, Traditional Chinese, Simplified Chinese, and Japanese listings are all reviewed in the Dashboard preview.
 - [ ] Privacy disclosure remains consistent with runtime behavior: no collection or sale of user data; API keys remain only in local extension storage and do not synchronize across devices.
-- [ ] Permission justification covers storage, notifications, alarms, active tab, background service worker, and optional per-Redmine-origin host access.
+- [ ] Permission justification covers storage for settings and notification state, notifications for desktop alerts, alarms for polling and retries, background mode for polling after the last Chrome window closes, and optional host access for the Redmine server entered by the user.
 - [ ] Listing copy does not claim universal desktop notification buttons. Open issue and Mark read buttons are platform-dependent.
 - [ ] Mark read is understood as changing retained extension notification state only; it does not mutate the Redmine issue.
 - [ ] Batch notifications and unsupported button environments retain the Popup inbox fallback.
