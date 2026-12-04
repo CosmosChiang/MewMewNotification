@@ -3,6 +3,7 @@ const PROFILE_KEY_PREFIX = `profileStateV${PROFILE_SCHEMA_VERSION}`;
 const ACTIVE_PROFILE_KEY = `activeProfileV${PROFILE_SCHEMA_VERSION}`;
 const PROFILE_INDEX_KEY = `profileIndexV${PROFILE_SCHEMA_VERSION}`;
 const PROFILE_MIGRATION_KEY = `profileMigrationV${PROFILE_SCHEMA_VERSION}`;
+const LEGACY_ISOLATED_KEY = `unassignedLegacyProfileV${PROFILE_SCHEMA_VERSION}`;
 const CREDENTIAL_BINDING_KEY = `credentialBindingV${PROFILE_SCHEMA_VERSION}`;
 const PROFILE_DOMAINS = Object.freeze([
   'history',
@@ -12,7 +13,8 @@ const PROFILE_DOMAINS = Object.freeze([
   'cursor',
   'projectCache',
   'syncHealth',
-  'desktopMappings'
+  'desktopMappings',
+  'issueWriteIntents'
 ]);
 const LEGACY_LOCAL_KEYS = Object.freeze({
   notificationHistory: 'history',
@@ -37,7 +39,7 @@ class ProfileStateManager {
       throw new Error('invalidRedmineUrl');
     }
 
-    const pathname = url.pathname.replace(/\/+$/, '').replace(/\/{2,}/g, '/') || '';
+    const pathname = url.pathname.replace(/\/+$/, '');
     return `${url.origin.toLowerCase()}${pathname}`;
   }
 
@@ -51,13 +53,40 @@ class ProfileStateManager {
     return `${PROFILE_KEY_PREFIX}:${profileId}:${domain}`;
   }
 
-  static trimReadIds(values, maxEntries = MAX_READ_IDS, maxBytes = MAX_READ_IDS_BYTES) {
-    const unique = Array.from(new Set((Array.isArray(values) ? values : [])
-      .filter(value => typeof value === 'string' && value.length > 0)));
-    while (unique.length > maxEntries || new TextEncoder().encode(JSON.stringify(unique)).length > maxBytes) {
-      unique.shift();
+  static matchesIssueUrl(serverScope, issueUrl, issueId) {
+    try {
+      const issue = new URL(issueUrl);
+      const scope = new URL(serverScope);
+      const prefix = `${scope.pathname.replace(/\/+$/, '')}/issues/`;
+      if (issueId !== undefined) {
+        return Number.isSafeInteger(issueId) && issueId > 0
+          && issue.href === `${scope.origin}${prefix}${issueId}`;
+      }
+      return issue.origin === scope.origin && !issue.username && !issue.password
+        && issue.pathname.startsWith(prefix) && /^[1-9]\d*$/.test(issue.pathname.slice(prefix.length));
+    } catch {
+      return false;
     }
-    return unique;
+  }
+
+  matchesIssueUrl(serverScope, issueUrl, issueId) {
+    return ProfileStateManager.matchesIssueUrl(serverScope, issueUrl, issueId);
+  }
+
+  static trimReadIds(values, maxEntries = MAX_READ_IDS, maxBytes = MAX_READ_IDS_BYTES) {
+    if (maxEntries <= 0 || maxBytes <= 2) return [];
+    const unique = Array.from(new Set((Array.isArray(values) ? values : [])
+      .filter(value => typeof value === 'string' && value.length > 0))).slice(-maxEntries);
+    const encoder = new TextEncoder();
+    let bytes = 2;
+    let start = unique.length;
+    while (start > 0) {
+      const length = encoder.encode(JSON.stringify(unique[start - 1])).length;
+      bytes += length + (start === unique.length ? 0 : 1);
+      if (bytes > maxBytes) break;
+      start -= 1;
+    }
+    return unique.slice(start);
   }
 
   async sha256(value) {
@@ -98,12 +127,12 @@ class ProfileStateManager {
     return binding.bindingId;
   }
 
-  async createProfileIdentity(redmineUrl, userId, apiKey) {
+  async createProfileIdentity(redmineUrl, userId, apiKey, credentialBindingId) {
     if (!Number.isSafeInteger(Number(userId)) || Number(userId) <= 0) {
       throw new Error('invalidCurrentUser');
     }
     const serverScope = ProfileStateManager.normalizeServerScope(redmineUrl);
-    const bindingId = await this.ensureCredentialBinding(apiKey);
+    const bindingId = credentialBindingId || await this.ensureCredentialBinding(apiKey);
     const profileId = await this.sha256(`${serverScope}\n${Number(userId)}\n${bindingId}`);
     return { profileId, serverScope, userId: Number(userId), bindingId };
   }
@@ -120,12 +149,13 @@ class ProfileStateManager {
     return active;
   }
 
-  async initializeAndActivate(identity) {
+  async initializeAndActivate(identity, assertCurrent = () => {}) {
     const keys = PROFILE_DOMAINS.map(domain => ProfileStateManager.storageKey(identity.profileId, domain));
     const existing = await this.storage.local.get([...keys, PROFILE_INDEX_KEY]);
     const defaults = {
       history: [], issueStates: {}, readIds: [], seenIds: [], cursor: null,
-      projectCache: null, syncHealth: { lastSuccessAt: null, lastErrorCode: null }, desktopMappings: []
+      projectCache: null, syncHealth: { lastSuccessAt: null, lastErrorCode: null },
+      desktopMappings: [], issueWriteIntents: {}
     };
     const initialization = {};
     PROFILE_DOMAINS.forEach((domain, index) => {
@@ -136,8 +166,11 @@ class ProfileStateManager {
       { profileId: identity.profileId, serverScope: identity.serverScope, userId: identity.userId, lastUsedAt: Date.now() },
       ...oldIndex.filter(item => item?.profileId !== identity.profileId)
     ];
+    assertCurrent();
     await this.storage.local.set({ ...initialization, [PROFILE_INDEX_KEY]: index });
-    await this.migrateLegacyState(identity.profileId);
+    assertCurrent();
+    await this.migrateLegacyState(identity);
+    assertCurrent();
     await this.storage.local.set({
       [ACTIVE_PROFILE_KEY]: { ...identity, activatedAt: Date.now() }
     });
@@ -151,8 +184,12 @@ class ProfileStateManager {
   }
 
   async assertActiveProfile(profileId) {
-    const active = await this.getActiveProfile();
-    if (!active || !profileId || active.profileId !== profileId) {
+    const result = await this.storage.local.get([ACTIVE_PROFILE_KEY, CREDENTIAL_BINDING_KEY]);
+    const active = result?.[ACTIVE_PROFILE_KEY];
+    const binding = result?.[CREDENTIAL_BINDING_KEY];
+    if (!active || !profileId || active.profileId !== profileId
+        || !binding || active.bindingId !== binding.bindingId
+        || (binding.serverScope && active.serverScope !== binding.serverScope)) {
       const error = new Error('profileMismatch');
       error.code = 'profileMismatch';
       throw error;
@@ -174,56 +211,76 @@ class ProfileStateManager {
     return normalizedValue;
   }
 
-  async migrateLegacyState(profileId) {
-    const markerResult = await this.storage.local.get([PROFILE_MIGRATION_KEY]);
-    if (markerResult?.[PROFILE_MIGRATION_KEY]?.status === 'complete') return;
-    const localKeys = Object.keys(LEGACY_LOCAL_KEYS);
-    const [local, sync] = await Promise.all([
-      this.storage.local.get(localKeys),
-      this.storage.sync.get(['readNotifications'])
+  async writeBatch(profileId, values) {
+    await this.assertActiveProfile(profileId);
+    const entries = Object.entries(values).map(([domain, value]) => [
+      ProfileStateManager.storageKey(profileId, domain),
+      domain === 'readIds' ? ProfileStateManager.trimReadIds(value) : value
     ]);
-    const writes = {};
-    let outcome = 'none';
-    try {
-      for (const [legacyKey, domain] of Object.entries(LEGACY_LOCAL_KEYS)) {
-        if (local[legacyKey] !== undefined) {
-          const value = local[legacyKey];
-          const valid = domain === 'history' || domain === 'seenIds'
-            ? Array.isArray(value)
-            : domain === 'issueStates' || domain === 'projectCache'
-              ? value !== null && typeof value === 'object' && !Array.isArray(value)
-              : domain === 'cursor'
-                ? typeof value === 'string'
-                : true;
-          if (valid) {
-            writes[ProfileStateManager.storageKey(profileId, domain)] = domain === 'history'
-              ? value.filter(record => record && typeof record === 'object').map(record => ({ ...record, profileId }))
-              : value;
-            outcome = 'migrated';
-          } else {
-            outcome = 'clearedMalformed';
-          }
+    await this.storage.local.set(Object.fromEntries(entries));
+  }
+
+  async migrateLegacyState(identity) {
+    const { profileId, serverScope } = identity;
+    const markerResult = await this.storage.local.get([PROFILE_MIGRATION_KEY]);
+    const marker = markerResult?.[PROFILE_MIGRATION_KEY];
+    if (marker?.status === 'complete') return;
+    const localKeys = Object.keys(LEGACY_LOCAL_KEYS);
+    let outcome = marker?.outcome;
+    if (marker?.status !== 'cleanupPending') {
+      try {
+        const [local, sync] = await Promise.all([
+          this.storage.local.get(localKeys),
+          this.storage.sync.get(['readNotifications'])
+        ]);
+        const writes = {};
+        const hasLegacyState = localKeys.some(key => local[key] !== undefined) || sync?.readNotifications !== undefined;
+        const history = Array.isArray(local.notificationHistory) ? local.notificationHistory : [];
+        const ownedRecords = history.filter(record => record?.profileId === profileId && typeof record.id === 'string'
+          && ProfileStateManager.matchesIssueUrl(serverScope, record.url));
+        const ownedIds = new Set(ownedRecords.map(record => record.id));
+        const readIds = Array.isArray(sync?.readNotifications) ? sync.readNotifications : [];
+        const unassigned = {
+          notificationHistory: history.filter(record => record && typeof record.id === 'string' && !ownedRecords.includes(record)),
+          readNotifications: ProfileStateManager.trimReadIds(readIds.filter(id => !ownedIds.has(id)))
+        };
+        for (const key of ['issueStates', 'notificationProjectMetadataCache']) {
+          if (local[key] && typeof local[key] === 'object' && !Array.isArray(local[key])) unassigned[key] = local[key];
         }
+        if (typeof local.lastSyncTime === 'string') unassigned.lastSyncTime = local.lastSyncTime;
+        if (Array.isArray(local.seenNotifications)) unassigned.seenNotifications = local.seenNotifications;
+        if (Object.values(unassigned).some(value => !Array.isArray(value) || value.length)) {
+          writes[LEGACY_ISOLATED_KEY] = unassigned;
+        }
+        outcome = hasLegacyState ? 'retainedUnassignable' : 'none';
+        if ((local.notificationHistory !== undefined && !Array.isArray(local.notificationHistory))
+            || (sync?.readNotifications !== undefined && !Array.isArray(sync.readNotifications))) {
+          outcome = 'clearedMalformed';
+        }
+        if (ownedRecords.length) {
+          writes[ProfileStateManager.storageKey(profileId, 'history')] = ownedRecords;
+          writes[ProfileStateManager.storageKey(profileId, 'readIds')] =
+            ProfileStateManager.trimReadIds(readIds.filter(id => ownedIds.has(id)));
+          outcome = 'migrated';
+        }
+        await this.storage.local.set({
+          ...writes,
+          [PROFILE_MIGRATION_KEY]: { status: 'cleanupPending', outcome }
+        });
+      } catch (error) {
+        await this.storage.local.set({
+          [PROFILE_MIGRATION_KEY]: { status: 'retryRequired', outcome: 'storageFailure', updatedAt: Date.now() }
+        });
+        throw error;
       }
-      if (sync?.readNotifications !== undefined) {
-        writes[ProfileStateManager.storageKey(profileId, 'readIds')] =
-          ProfileStateManager.trimReadIds(sync.readNotifications);
-        outcome = Array.isArray(sync.readNotifications) ? 'migrated' : 'clearedMalformed';
-      }
-      await this.storage.local.set({
-        ...writes,
-        [PROFILE_MIGRATION_KEY]: { status: 'complete', outcome, completedAt: Date.now() }
-      });
-      await Promise.all([
-        this.storage.local.remove(localKeys),
-        this.storage.sync.remove(['readNotifications'])
-      ]);
-    } catch (error) {
-      await this.storage.local.set({
-        [PROFILE_MIGRATION_KEY]: { status: 'retryRequired', outcome: 'storageFailure', updatedAt: Date.now() }
-      });
-      throw error;
     }
+    await Promise.all([
+      this.storage.local.remove(localKeys),
+      this.storage.sync.remove(['readNotifications'])
+    ]);
+    await this.storage.local.set({
+      [PROFILE_MIGRATION_KEY]: { status: 'complete', outcome, completedAt: Date.now() }
+    });
   }
 
   async cleanupOrphanProfiles(activeProfileId, index) {
@@ -239,7 +296,7 @@ class ProfileStateManager {
 if (typeof module !== 'undefined' && module.exports) {
   module.exports = {
     ProfileStateManager, PROFILE_DOMAINS, ACTIVE_PROFILE_KEY, CREDENTIAL_BINDING_KEY,
-    PROFILE_MIGRATION_KEY, PROFILE_INDEX_KEY, MAX_READ_IDS, MAX_READ_IDS_BYTES
+    PROFILE_MIGRATION_KEY, PROFILE_INDEX_KEY, LEGACY_ISOLATED_KEY, MAX_READ_IDS, MAX_READ_IDS_BYTES
   };
 } else {
   globalThis.ProfileStateManager = ProfileStateManager;

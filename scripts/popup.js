@@ -1,16 +1,16 @@
 class PopupManager {
   constructor() {
     this.currentLanguage = 'en';
-    this.translations = {};
     this.notifications = [];
     this.visibleNotifications = [];
     this.activeInboxView = 'unread';
     this.searchQuery = '';
-    this.renderQueue = [];
-    this.isRendering = false;
     this.expandedNotificationId = undefined;
     this.issueActionStates = new Map();
-    this.syncHealth = null;
+    this.displayedProfileId = null;
+    this.syncRequestId = 0;
+    this.inboxRevision = 0;
+    this.localeRequestId = 0;
     this.init();
   }
 
@@ -21,58 +21,27 @@ class PopupManager {
     this.loadNotifications();
   }
 
-  async loadLanguage(languageOverride) {
-    try {
-      if (languageOverride) {
-        this.currentLanguage = languageOverride;
-      } else {
-        const result = await chrome.storage.sync.get(['language']);
-        const configManagerClass = globalThis.ConfigManager;
-        const languageSettings = configManagerClass?.normalizeStorageResult
-          ? configManagerClass.normalizeStorageResult(result)
-          : (result && typeof result === 'object' ? result : {});
-        this.currentLanguage = languageSettings.language || 'en';
-      }
-      
-      const response = await fetch(`_locales/${this.currentLanguage}/messages.json`);
-      if (!response.ok) {
-        throw new Error(`HTTP ${response.status}`);
-      }
-      this.translations = await response.json();
-      document.documentElement.lang = this.currentLanguage.replace('_', '-');
-      
-      this.updateUI();
-      return this.translations;
-    } catch (error) {
-      console.error('Failed to load language:', error);
-      if (this.currentLanguage !== 'en') {
-        return this.loadLanguage('en');
-      }
-      this.translations = {};
-      this.updateUI();
-      return this.translations;
-    }
+  async loadLanguage() {
+    const requestId = ++this.localeRequestId;
+    const i18n = new globalThis.I18nManager();
+    await i18n.loadLanguage();
+    if (requestId !== this.localeRequestId) return;
+
+    this.i18n = i18n;
+    this.currentLanguage = i18n.getCurrentLanguage();
+    document.documentElement.lang = this.currentLanguage.replace('_', '-');
+    this.updateUI();
   }
 
   translate(key, substitutions = []) {
-    const translation = this.translations[key];
-    if (!translation) return key;
-    
-    let message = translation.message;
-    if (substitutions.length > 0) {
-      substitutions.forEach((sub, index) => {
-        message = message.replace(`$${index + 1}`, sub);
-      });
-    }
-    
-    return message;
+    return this.i18n?.translate(key, substitutions) || key;
   }
 
   updateUI() {
     const elements = {
       headerTitle: 'popupTitle',
       loadingText: 'loadingText',
-      emptyText: 'noNotifications',
+      emptyText: this.getEmptyStateMessageKey(),
       errorText: 'loadError'
     };
 
@@ -121,8 +90,12 @@ class PopupManager {
 
     const notificationSearch = document.getElementById('notificationSearch');
     if (notificationSearch) {
-      notificationSearch.placeholder = this.translate('searchNotifications');
+      const searchLabel = this.translate('searchNotifications');
+      notificationSearch.placeholder = searchLabel;
+      notificationSearch.setAttribute('aria-label', searchLabel);
     }
+
+    document.getElementById('inboxTabs')?.setAttribute('aria-label', this.translate('notificationInboxViews'));
 
     const clearHistoryBtn = document.getElementById('clearHistoryBtn');
     if (clearHistoryBtn) {
@@ -202,15 +175,6 @@ class PopupManager {
     return this._notificationTemplate;
   }
 
-  throttledRender() {
-    if (this.renderTimeout) {
-      clearTimeout(this.renderTimeout);
-    }
-    this.renderTimeout = setTimeout(() => {
-      this.renderNotifications();
-    }, 16);
-  }
-
   setupEventListeners() {
     document.getElementById('settingsBtn').addEventListener('click', () => {
       chrome.runtime.openOptionsPage();
@@ -225,7 +189,7 @@ class PopupManager {
     });
 
     document.getElementById('retryBtn').addEventListener('click', () => {
-      this.loadNotifications();
+      this.refreshNotifications();
     });
 
     document.querySelectorAll('.inbox-tab').forEach(button => {
@@ -259,7 +223,10 @@ class PopupManager {
 
     chrome.storage.onChanged.addListener((changes, namespace) => {
       if (namespace === 'sync' && changes.language) {
-        this.loadLanguage();
+        this.loadLanguage().then(() => {
+          if (this.notifications.length > 0) this.renderNotifications();
+          this.renderHealthStatus();
+        });
       }
     });
   }
@@ -279,30 +246,41 @@ class PopupManager {
     this.setInboxView(tabs[nextIndex].dataset.view || 'unread');
   }
 
-  setHealthStatus(key, { assertive = false } = {}) {
+  setHealthStatus(key, details = {}) {
+    this.healthStatus = { key, ...details };
+    this.renderHealthStatus();
+  }
+
+  renderHealthStatus() {
+    if (!this.healthStatus) return;
+    const { key, assertive = false, lastSuccessAt, errorCode, retry = false } = this.healthStatus;
     const status = document.getElementById('syncHealthStatus');
     if (!status) return;
     status.setAttribute?.('aria-live', assertive ? 'assertive' : 'polite');
-    status.textContent = this.translate(key);
+    status.textContent = lastSuccessAt
+      ? this.translate(key, [new Date(lastSuccessAt).toLocaleString(this.currentLanguage.replace('_', '-'))])
+      : this.translate(key);
+    if (errorCode && /^[A-Za-z][A-Za-z0-9_-]{0,63}$/.test(errorCode)) {
+      status.textContent = `${status.textContent} (${errorCode})`;
+    }
+    const retryButton = document.getElementById('retryBtn');
+    if (!retry && document.activeElement === retryButton) document.getElementById('refreshBtn').focus();
+    retryButton.hidden = !retry;
   }
 
   applySyncResult(result) {
-    this.syncHealth = result;
-    if (result.status === 'success') {
-      this.setHealthStatus('syncStatusSuccess');
-      if (result.lastSuccessAt) {
-        document.getElementById('syncHealthStatus').textContent = this.translate('syncStatusLastSuccess', [
-          new Date(result.lastSuccessAt).toLocaleString(this.currentLanguage.replace('_', '-'))
-        ]);
-      }
+    const success = result.status === 'success' || result.success === true;
+    if (success) {
+      this.setHealthStatus(result.lastSuccessAt ? 'syncStatusLastSuccess' : 'syncStatusSuccess', {
+        lastSuccessAt: result.lastSuccessAt
+      });
+      return;
     }
-    else if (result.status === 'retryScheduled') this.setHealthStatus('syncStatusRetry');
-    else if (result.stale || result.status === 'stale') this.setHealthStatus('syncStatusStale', { assertive: true });
-    else this.setHealthStatus('syncStatusError', { assertive: true });
-    if (result.errorCode && /^[A-Za-z][A-Za-z0-9_-]{0,63}$/.test(result.errorCode)) {
-      const status = document.getElementById('syncHealthStatus');
-      status.textContent = `${status.textContent} (${result.errorCode})`;
-    }
+
+    const scheduled = result.status === 'retryScheduled';
+    const hasCache = this.notifications.length > 0;
+    const key = scheduled ? 'syncStatusRetry' : hasCache ? 'syncStatusStale' : 'syncStatusError';
+    this.setHealthStatus(key, { assertive: !scheduled, retry: true, errorCode: result.errorCode });
   }
 
   announceActionFailure() {
@@ -310,17 +288,21 @@ class PopupManager {
   }
 
   async loadCachedNotifications() {
+    const requestId = this.syncRequestId;
+    const revision = this.inboxRevision;
     try {
       const response = await this.sendRuntimeMessage({ action: 'getCachedNotifications' });
-      this.notifications = (response.notifications || []).map(notification => this.normalizeNotification(notification));
-      this.syncHealth = response.syncHealth || null;
+      if (requestId !== this.syncRequestId || revision !== this.inboxRevision) return;
+      this.updateInboxSnapshot(response);
       this.renderNotifications();
-      this.setHealthStatus(this.syncHealth?.lastErrorCode ? 'syncStatusStale' : 'syncStatusCached', {
-        assertive: Boolean(this.syncHealth?.lastErrorCode)
-      });
+      const errorCode = response.syncHealth?.lastErrorCode;
+      if (this.notifications.length > 0) {
+        this.setHealthStatus(errorCode ? 'syncStatusStale' : 'syncStatusCached', {
+          assertive: Boolean(errorCode), retry: Boolean(errorCode), errorCode
+        });
+      }
     } catch {
-      this.notifications = [];
-      this.renderNotifications();
+      if (requestId === this.syncRequestId && revision === this.inboxRevision) this.renderNotifications();
     }
   }
 
@@ -360,27 +342,34 @@ class PopupManager {
       this.markAsRead(notificationId);
     } else if (action === 'submit-issue-changes') {
       this.submitIssueChanges(notificationId);
+    } else if (action === 'reload-issue-context') {
+      this.loadIssueActionContext(notificationId, { verifyPreviousWrite: true });
+    } else if (action === 'allow-issue-retry') {
+      this.acknowledgeIssueRetry(notificationId);
     }
   }
 
   async loadNotifications() {
-    if (this.notifications.length === 0) this.showLoading();
-    this.setHealthStatus('syncStatusSyncing');
-    
-    try {
-      const response = await this.sendRuntimeMessage({ action: 'refreshNotifications' });
-      
-      if (Array.isArray(response.notifications)) {
-        this.notifications = response.notifications
-          .map(notification => this.normalizeNotification(notification));
-        this.pruneIssueActionState();
-        this.throttledRender();
-      }
-      this.applySyncResult(response);
-    } catch (error) {
-      console.error('Failed to load notifications:', error);
-      this.setHealthStatus('syncStatusStale', { assertive: true });
+    return this.syncNotifications('refreshNotifications');
+  }
+
+  updateInboxSnapshot(response) {
+    if (!Array.isArray(response.notifications)) return;
+
+    const profileId = Object.hasOwn(response, 'profileId')
+      ? response.profileId
+      : response.notifications[0]?.profileId ?? this.displayedProfileId;
+    if (profileId !== this.displayedProfileId) {
+      this.issueActionStates.clear();
+      this.expandedNotificationId = undefined;
+      this.displayedProfileId = profileId;
+      this.maxNotifications = undefined;
     }
+    this.notifications = response.notifications.map(notification => this.normalizeNotification(notification));
+    if (Number.isSafeInteger(response.maxNotifications) && response.maxNotifications > 0) {
+      this.maxNotifications = response.maxNotifications;
+    }
+    this.pruneIssueActionState();
   }
 
   normalizeNotification(notification) {
@@ -449,23 +438,28 @@ class PopupManager {
     return this.notifications
       .filter(notification => this.notificationMatchesInboxView(notification))
       .filter(notification => this.notificationMatchesSearch(notification))
-      .sort((left, right) => right.updatedOn - left.updatedOn);
+      .sort((left, right) => right.updatedOn - left.updatedOn)
+      .slice(0, this.maxNotifications);
   }
 
   getEmptyStateMessage() {
+    return this.translate(this.getEmptyStateMessageKey());
+  }
+
+  getEmptyStateMessageKey() {
     if (this.searchQuery.trim()) {
-      return this.translate('noMatchingNotifications');
+      return 'noMatchingNotifications';
     }
 
     if (this.activeInboxView === 'read') {
-      return this.translate('noReadNotifications');
+      return 'noReadNotifications';
     }
 
     if (this.activeInboxView === 'all') {
-      return this.translate('noNotificationHistory');
+      return 'noNotificationHistory';
     }
 
-    return this.translate('noNotifications');
+    return 'noNotifications';
   }
 
   pruneIssueActionState() {
@@ -506,12 +500,24 @@ class PopupManager {
     const errorState = document.getElementById('errorState');
     const emptyText = document.getElementById('emptyText');
 
+    const hasUnread = this.notifications.some(notification => !notification.read);
+    const markAllBtn = document.getElementById('markAllReadBtn');
+    markAllBtn.style.display = hasUnread ? 'flex' : 'none';
+    document.getElementById('clearHistoryBtn').disabled = !this.displayedProfileId;
+    if (!hasUnread && document.activeElement === markAllBtn) this.focusActiveInboxTab();
+
+    if (this.notifications.length === 0 && this.healthStatus?.retry) {
+      this.showError();
+      return;
+    }
+
     loadingIndicator.style.display = 'none';
     errorState.style.display = 'none';
     this.updateInboxControls();
     this.visibleNotifications = this.getVisibleNotifications();
 
     if (this.visibleNotifications.length === 0) {
+      if (notificationsList.contains?.(document.activeElement)) this.focusActiveInboxTab();
       notificationsList.style.display = 'none';
       emptyState.style.display = 'block';
       if (emptyText) {
@@ -524,13 +530,14 @@ class PopupManager {
     notificationsList.style.display = 'block';
     
     this.renderAllNotifications(notificationsList);
-
-    const hasUnread = this.notifications.some(notification => !notification.read);
-    const markAllBtn = document.getElementById('markAllReadBtn');
-    markAllBtn.style.display = hasUnread ? 'flex' : 'none';
   }
 
   renderAllNotifications(container) {
+    const focusedElement = document.activeElement;
+    const focusedCard = focusedElement?.closest?.('.notification-item');
+    const savedSelection = typeof focusedElement?.selectionStart === 'number'
+      ? [focusedElement.selectionStart, focusedElement.selectionEnd, focusedElement.selectionDirection]
+      : null;
     const fragment = document.createDocumentFragment();
     
     this.visibleNotifications.forEach(notification => {
@@ -538,8 +545,29 @@ class PopupManager {
       fragment.appendChild(notificationElement);
     });
     
-    container.replaceChildren();
-    container.appendChild(fragment);
+    container.replaceChildren(fragment);
+
+    if (!focusedCard) return;
+    const card = Array.from(container.children).find(element => (
+      element.dataset.notificationId === focusedCard.dataset.notificationId
+    ));
+    if (!card) {
+      this.focusActiveInboxTab();
+      return;
+    }
+
+    const action = focusedElement.dataset.action;
+    let replacement = focusedElement.id ? document.getElementById(focusedElement.id) : null;
+    if (!replacement && action) {
+      replacement = Array.from(card.querySelectorAll('[data-action]')).find(element => element.dataset.action === action);
+    }
+    if (!replacement || replacement.disabled) replacement = card.querySelector('.more-actions-btn');
+    replacement?.focus({ preventScroll: true });
+    if (savedSelection) replacement?.setSelectionRange?.(...savedSelection);
+  }
+
+  focusActiveInboxTab() {
+    document.querySelector?.('.inbox-tab[aria-selected="true"]')?.focus({ preventScroll: true });
   }
 
   createNotificationElement(notification) {
@@ -650,6 +678,8 @@ class PopupManager {
       actionsDiv.appendChild(markReadBtn);
     }
 
+    advancedPanel.id = this.createAdvancedActionControlId(notification.id, 'panel');
+    moreActionsButton.setAttribute('aria-controls', advancedPanel.id);
     if (this.expandedNotificationId === notification.id) {
       this.renderAdvancedActionsPanel(notification, advancedPanel);
     }
@@ -712,6 +742,7 @@ class PopupManager {
         isSubmitting: false,
         error: '',
         success: '',
+        submissionStatus: 'ready',
         context: undefined,
         replyText: '',
         statusId: '',
@@ -754,23 +785,24 @@ class PopupManager {
     const state = this.getIssueActionState(notificationId);
     state.error = '';
     state.success = '';
-    this.renderNotifications();
 
     if (!state.context && !state.isLoading) {
       await this.loadIssueActionContext(notificationId);
+    } else {
+      this.renderNotifications();
     }
   }
 
-  async loadIssueActionContext(notificationId) {
+  async loadIssueActionContext(notificationId, { verifyPreviousWrite = false } = {}) {
     const notification = this.findNotification(notificationId);
     if (!notification) {
       return;
     }
 
     const state = this.getIssueActionState(notificationId);
+    if (state.isLoading || state.isSubmitting) return;
     state.isLoading = true;
     state.error = '';
-    state.success = '';
     this.renderNotifications();
 
     try {
@@ -781,12 +813,17 @@ class PopupManager {
         profileId: notification.profileId
       });
 
-      if (!response?.success) {
+      if (!response?.success || !response.context) {
         throw new Error(response?.error || this.translate('actionsUnavailable'));
       }
 
       state.context = response.context;
       this.syncIssueActionSelections(state);
+      if (response.requiresVerification || this.isIssueVerificationRequired(state)) {
+        state.submissionStatus = verifyPreviousWrite ? 'verificationReady' : 'verificationRequired';
+      } else {
+        state.submissionStatus = 'ready';
+      }
     } catch (error) {
       console.error('Failed to load issue action context:', error);
       state.error = this.resolveRuntimeError(error);
@@ -811,11 +848,12 @@ class PopupManager {
 
     if (state.isLoading) {
       panel.appendChild(this.createMessageElement('action-message info', this.translate('loadingActions')));
-      return;
     }
 
+    this.renderIssueActionRecovery(notification, state, panel);
+
     if (!state.context) {
-      if (!state.error) {
+      if (!state.isLoading && !state.error && state.submissionStatus === 'ready') {
         panel.appendChild(this.createMessageElement('action-message info', this.translate('actionsUnavailable')));
       }
       return;
@@ -830,6 +868,62 @@ class PopupManager {
     const submitSection = this.createCombinedSubmitSection(notification, state);
     updateSubmitState = submitSection.updateSubmitState;
     panel.appendChild(submitSection.element);
+  }
+
+  isIssueVerificationRequired(state) {
+    return state.submissionStatus === 'verificationRequired' || state.submissionStatus === 'verificationReady';
+  }
+
+  isIssueFormLocked(state) {
+    return state.isLoading || state.isSubmitting || state.submissionStatus === 'refreshRequired' || this.isIssueVerificationRequired(state);
+  }
+
+  renderIssueActionRecovery(notification, state, panel) {
+    const requiresVerification = this.isIssueVerificationRequired(state);
+    if (!requiresVerification && state.submissionStatus !== 'refreshRequired') return;
+
+    const hint = requiresVerification ? 'issueWriteVerificationRequired' : 'issueWriteRefreshRequired';
+    panel.appendChild(this.createMessageElement('action-message info', this.translate(hint)));
+
+    if (requiresVerification) {
+      const url = this.sanitizeUrl(notification.url);
+      if (url !== '#') {
+        const link = document.createElement('a');
+        link.id = this.createAdvancedActionControlId(notification.id, 'verify');
+        link.href = url;
+        link.target = '_blank';
+        link.rel = 'noopener noreferrer';
+        link.textContent = this.translate('openIssue');
+        panel.appendChild(link);
+      }
+    }
+
+    const reloadButton = this.createIssueRecoveryButton('reload-issue-context', 'reloadIssueDetails');
+    reloadButton.disabled = state.isLoading;
+    panel.appendChild(reloadButton);
+    if (state.submissionStatus === 'verificationReady') {
+      const confirmButton = this.createIssueRecoveryButton('allow-issue-retry', 'allowIssueRetry');
+      confirmButton.disabled = state.isLoading;
+      panel.appendChild(confirmButton);
+    }
+  }
+
+  createIssueRecoveryButton(action, labelKey) {
+    const button = document.createElement('button');
+    button.type = 'button';
+    button.className = 'advanced-action-button';
+    button.dataset.action = action;
+    button.textContent = this.translate(labelKey);
+    return button;
+  }
+
+  acknowledgeIssueRetry(notificationId) {
+    const state = this.getIssueActionState(notificationId);
+    if (state.submissionStatus !== 'verificationReady' || state.isLoading) return;
+    if (!confirm(this.translate('confirmIssueRetryAfterVerification'))) return;
+    state.submissionStatus = 'verified';
+    state.error = '';
+    this.renderNotifications();
   }
 
   createMessageElement(className, message) {
@@ -871,7 +965,7 @@ class PopupManager {
     textarea.className = 'advanced-actions-textarea';
     textarea.placeholder = this.translate('replyPlaceholder');
     textarea.value = state.replyText;
-    textarea.disabled = state.isSubmitting || !state.context.permissions.canReply;
+    textarea.disabled = this.isIssueFormLocked(state) || !state.context.permissions.canReply;
 
     const previewLabel = this.createFieldLabel(this.translate('markdownPreview'));
     const preview = document.createElement('div');
@@ -908,7 +1002,7 @@ class PopupManager {
     const select = document.createElement('select');
     select.id = selectId;
     select.className = 'advanced-actions-select';
-    select.disabled = state.isSubmitting || !state.context.permissions.canChangeStatus;
+    select.disabled = this.isIssueFormLocked(state) || !state.context.permissions.canChangeStatus;
 
     state.context.statusOptions.forEach(option => {
       const optionElement = document.createElement('option');
@@ -946,7 +1040,7 @@ class PopupManager {
     const select = document.createElement('select');
     select.id = selectId;
     select.className = 'advanced-actions-select';
-    select.disabled = state.isSubmitting || !state.context.permissions.canChangeAssignee;
+    select.disabled = this.isIssueFormLocked(state) || !state.context.permissions.canChangeAssignee;
 
     const placeholderOption = document.createElement('option');
     placeholderOption.value = '';
@@ -994,7 +1088,7 @@ class PopupManager {
     submitButton.dataset.action = 'submit-issue-changes';
 
     const updateSubmitState = () => {
-      submitButton.disabled = state.isSubmitting || !this.hasPendingIssueChanges(state);
+      submitButton.disabled = this.isIssueFormLocked(state) || !this.hasPendingIssueChanges(state);
     };
 
     updateSubmitState();
@@ -1089,7 +1183,7 @@ class PopupManager {
     const pendingChanges = {};
     const trimmedReply = typeof state.replyText === 'string' ? state.replyText.trim() : '';
 
-    if (trimmedReply) {
+    if (trimmedReply && state.context?.permissions?.canReply) {
       pendingChanges.reply = trimmedReply;
     }
 
@@ -1130,12 +1224,18 @@ class PopupManager {
 
     try {
       const response = await this.sendRuntimeMessage(message);
+      if (this.issueActionStates.get(notificationId) !== state) return;
 
       if (!response?.success) {
-        throw new Error(response?.error || this.translate('actionsUnavailable'));
+        state.error = response?.error || this.translate('actionsUnavailable');
+        if (response?.status === 'outcomeUnknown' || response?.requiresRefetch) {
+          state.submissionStatus = 'verificationRequired';
+        }
+        return;
       }
 
       if (response.notification) {
+        this.inboxRevision += 1;
         this.updateNotificationFromAction(response.notification);
       }
 
@@ -1148,13 +1248,16 @@ class PopupManager {
         state.replyText = '';
       }
 
+      state.submissionStatus = response.requiresRefetch || response.status === 'committedNeedsRefresh'
+        ? 'refreshRequired' : 'ready';
       state.success = this.translate(successMessageKey);
     } catch (error) {
       console.error('Issue action failed:', error);
       state.error = this.resolveRuntimeError(error);
+      state.submissionStatus = 'verificationRequired';
     } finally {
       state.isSubmitting = false;
-      this.renderNotifications();
+      if (this.issueActionStates.get(notificationId) === state) this.renderNotifications();
     }
   }
 
@@ -1178,7 +1281,7 @@ class PopupManager {
   async submitIssueChanges(notificationId) {
     const state = this.getIssueActionState(notificationId);
     const notification = this.findNotification(notificationId);
-    if (!notification) {
+    if (!notification || this.isIssueFormLocked(state)) {
       return;
     }
 
@@ -1189,17 +1292,15 @@ class PopupManager {
       return;
     }
 
-    await this.executeIssueAction(
-      notificationId,
-      {
-        action: 'applyIssueChanges',
-        issueId: notification.issueId,
-        notificationId: notification.id,
-        profileId: notification.profileId,
-        changes
-      },
-      'issueChangesSuccess'
-    );
+    const message = {
+      action: 'applyIssueChanges',
+      issueId: notification.issueId,
+      notificationId: notification.id,
+      profileId: notification.profileId,
+      changes
+    };
+    if (state.submissionStatus === 'verified') message.allowRetryAfterVerification = true;
+    await this.executeIssueAction(notificationId, message, 'issueChangesSuccess');
   }
 
   formatDate(date) {
@@ -1268,6 +1369,7 @@ class PopupManager {
   }
 
   async markAsRead(notificationId) {
+    const displayedProfileId = this.displayedProfileId;
     try {
       const response = await this.sendRuntimeMessage({
         action: 'markAsRead',
@@ -1275,7 +1377,8 @@ class PopupManager {
         profileId: this.findNotification(notificationId)?.profileId
       });
       
-      if (response.success) {
+      if (response.success && displayedProfileId === this.displayedProfileId) {
+        this.inboxRevision += 1;
         this.notifications = this.notifications.map(notification => (
           notification.id === notificationId ? { ...notification, read: true } : notification
         ));
@@ -1294,10 +1397,13 @@ class PopupManager {
   }
 
   async markAllAsRead() {
+    const profileId = this.displayedProfileId;
+    if (!profileId) return;
     try {
-      const response = await this.sendRuntimeMessage({ action: 'markAllAsRead' });
+      const response = await this.sendRuntimeMessage({ action: 'markAllAsRead', profileId });
       
-      if (response.success) {
+      if (response.success && profileId === this.displayedProfileId) {
+        this.inboxRevision += 1;
         this.notifications = this.notifications.map(notification => ({
           ...notification,
           read: true
@@ -1315,42 +1421,54 @@ class PopupManager {
   }
 
   async refreshNotifications() {
+    return this.syncNotifications('forceRefreshNotifications');
+  }
+
+  async syncNotifications(action) {
+    const requestId = ++this.syncRequestId;
+    const revision = this.inboxRevision;
     const refreshBtn = document.getElementById('refreshBtn');
+    if (this.notifications.length === 0) this.showLoading();
+    this.setHealthStatus('syncStatusSyncing');
     refreshBtn.disabled = true;
     refreshBtn.classList?.add('syncing');
-    this.setHealthStatus('syncStatusSyncing');
 
     try {
-      const response = await this.sendRuntimeMessage({ 
-        action: 'forceRefreshNotifications' 
-      });
-      
-      if (Array.isArray(response.notifications)) {
-        this.notifications = response.notifications
-          .map(notification => this.normalizeNotification(notification));
-        this.pruneIssueActionState();
-        this.renderNotifications();
+      const response = await this.sendRuntimeMessage({ action });
+      if (requestId !== this.syncRequestId) return;
+      const sameProfile = !Object.hasOwn(response, 'profileId') || response.profileId === this.displayedProfileId;
+      const keepCached = response.success === false && sameProfile && this.notifications.length > 0
+        && response.notifications?.length === 0;
+      if (revision === this.inboxRevision && !keepCached) {
+        this.updateInboxSnapshot(response);
       }
       this.applySyncResult(response);
     } catch (error) {
+      if (requestId !== this.syncRequestId) return;
       console.error('Failed to refresh notifications:', error);
-      this.setHealthStatus('syncStatusStale', { assertive: true });
+      this.applySyncResult({ status: 'failure' });
     } finally {
-      refreshBtn.disabled = false;
-      refreshBtn.classList?.remove('syncing');
+      if (requestId === this.syncRequestId) {
+        refreshBtn.disabled = false;
+        refreshBtn.classList?.remove('syncing');
+        this.renderNotifications();
+      }
     }
   }
 
   async clearNotificationHistory() {
+    const profileId = this.displayedProfileId;
+    if (!profileId) return;
     const confirmed = confirm(this.translate('clearHistoryConfirmation'));
     if (!confirmed) return;
 
     try {
       const response = await this.sendRuntimeMessage({
-        action: 'clearNotificationHistory'
+        action: 'clearNotificationHistory', profileId
       });
 
-      if (response.success) {
+      if (response.success && profileId === this.displayedProfileId) {
+        this.inboxRevision += 1;
         this.notifications = [];
         this.issueActionStates.clear();
         this.expandedNotificationId = undefined;

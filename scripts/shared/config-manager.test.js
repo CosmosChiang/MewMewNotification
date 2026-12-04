@@ -655,6 +655,36 @@ describe('ConfigManager', () => {
         expect(chrome.storage.sync.remove).toHaveBeenCalledWith(['apiKey']);
       });
 
+      test('binds a legacy local key to the previously activated server scope', async () => {
+        chrome.storage.sync.get.mockResolvedValue({ redmineUrl: 'https://new.example/redmine' });
+        chrome.storage.local.get.mockResolvedValue({
+          apiKey: 'local-api-key',
+          credentialBindingV1: { bindingId: 'existing-binding' },
+          activeProfileV1: { serverScope: 'https://old.example/redmine' }
+        });
+
+        await ConfigManager.migrateLegacyApiKey();
+
+        const [local] = chrome.storage.local.set.mock.calls[0];
+        expect(local).toEqual({
+          apiKey: 'local-api-key',
+          credentialBindingV1: { bindingId: 'existing-binding', serverScope: 'https://old.example/redmine' }
+        });
+        expect(ConfigManager.normalizeRuntimeSettings({ redmineUrl: 'https://new.example/redmine' }, local).apiKey).toBe('');
+        expect(ConfigManager.normalizeRuntimeSettings({ redmineUrl: 'https://old.example/redmine/' }, local).apiKey)
+          .toBe('local-api-key');
+      });
+
+      test.each(['?view=tasks', '#top', '?', '#'])('rejects a Redmine base URL ending in %s', suffix => {
+        expect(ConfigManager.validateRedmineUrl(`https://example.com/redmine/${suffix}`).valid).toBe(false);
+        expect(ConfigManager.validateRedmineUrl('https://example.com/redmine/').normalizedUrl)
+          .toBe('https://example.com/redmine');
+      });
+
+      test('rejects URL user information rather than persisting it in settings', () => {
+        expect(ConfigManager.validateRedmineUrl('https://user@example.com/redmine').valid).toBe(false);
+      });
+
       test('should return empty string when no API key exists in either storage area', async () => {
         chrome.storage.sync.get.mockResolvedValue({});
         chrome.storage.local.get.mockResolvedValue({});

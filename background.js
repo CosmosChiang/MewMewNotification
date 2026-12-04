@@ -1,5 +1,5 @@
 if (typeof importScripts === 'function') {
-  importScripts('scripts/shared/config-manager.js', 'scripts/shared/profile-state-manager.js');
+  importScripts('scripts/shared/config-manager.js', 'scripts/shared/profile-state-manager.js', 'scripts/shared/i18n.js');
 }
 
 const HOST_PERMISSION_RECOVERY_NOTIFICATION_ID = 'host-permission-recovery';
@@ -121,7 +121,6 @@ class RedmineAPI {
 
       try {
         const result = await this.makeRequest(endpoint, options);
-        this.lastRequestTime = Date.now();
         
         // Cache successful GET requests
         if (!options.method || options.method === 'GET') {
@@ -132,6 +131,8 @@ class RedmineAPI {
         resolve(result);
       } catch (error) {
         reject(error);
+      } finally {
+        this.lastRequestTime = Date.now();
       }
     }
 
@@ -141,6 +142,7 @@ class RedmineAPI {
   async makeRequest(endpoint, options = {}, retryCount = this.defaultRetryCount) {
     // Security validation
     this.validateApiEndpoint(endpoint);
+    await this.beforeRequest?.();
     
     const url = `${this.baseUrl}${endpoint}`;
     const headers = {
@@ -149,24 +151,28 @@ class RedmineAPI {
       ...options.headers
     };
 
+    const isWrite = Boolean(options.method && options.method !== 'GET');
     const controller = new AbortController();
     const timeoutId = setTimeout(() => controller.abort('connectionTimeout'), REQUEST_TIMEOUT_MS);
+    let response;
     try {
-      const response = await fetch(url, {
+      response = await fetch(url, {
         ...options,
+        ...(isWrite ? { redirect: 'error' } : {}),
         headers,
         signal: controller.signal
       });
 
       if (response.status === 429) {
         if (retryCount >= MAX_REQUEST_RETRIES) {
-          throw new Error('rateLimitRetryExceeded');
+          throw Object.assign(new Error('rateLimitRetryExceeded'), { status: 429 });
         }
 
         // Rate limited - wait and retry
-        const retryAfter = Math.min(Number.parseInt(response.headers.get('Retry-After'), 10) || 60, 300);
+        const retryAfter = this.getRetryAfterSeconds(response.headers.get('Retry-After'));
         if (retryAfter > WORKER_SAFE_RETRY_SECONDS) {
           const error = new Error('rateLimitRetryScheduled');
+          error.status = 429;
           error.retryAfterSeconds = retryAfter;
           error.retryCount = retryCount + 1;
           throw error;
@@ -177,6 +183,9 @@ class RedmineAPI {
       }
 
       if (!response.ok) {
+        if (isWrite && (response.status === 408 || response.status >= 500)) {
+          throw new Error('outcomeUnknown');
+        }
         // Get response body for better error diagnosis
         let errorDetails = '';
         let errorBody = '';
@@ -211,18 +220,28 @@ class RedmineAPI {
             }
           }
           
-          throw new Error(`Invalid API parameters (HTTP 422): ${specificError}`);
+          throw Object.assign(new Error(`Invalid API parameters (HTTP 422): ${specificError}`), { status: 422 });
         } else if (response.status === 401) {
-          throw new Error('Authentication failed - please check your API key');
+          throw Object.assign(new Error('Authentication failed - please check your API key'), { status: 401 });
         } else if (response.status === 403) {
-          throw new Error('Access forbidden - insufficient permissions');
+          throw Object.assign(new Error('Access forbidden - insufficient permissions'), { status: 403 });
         } else if (response.status === 404) {
-          throw new Error('Resource not found - please check your Redmine URL');
+          throw Object.assign(new Error('Resource not found - please check your Redmine URL'), { status: 404 });
         }
         
-        throw new Error(`HTTP ${response.status}: ${response.statusText}${errorDetails}`);
+        throw Object.assign(new Error(`HTTP ${response.status}: ${response.statusText}${errorDetails}`), {
+          status: response.status
+        });
       }
 
+      this.lastResponseDate = response.headers?.get?.('Date') || null;
+      if (isWrite) {
+        const contentType = response.headers?.get?.('Content-Type') || '';
+        if (response.status === 202 || contentType.toLowerCase().startsWith('text/html')) {
+          throw Object.assign(new Error('outcomeUnknown'), { code: 'outcomeUnknown' });
+        }
+        return {};
+      }
       if (response.status === 204) {
         return {};
       }
@@ -249,10 +268,14 @@ class RedmineAPI {
       console.error('Redmine API request failed:', error);
       
       // Handle specific error types
-      if (error.name === 'AbortError' || controller.signal.aborted) {
-        const timeoutError = new Error('connectionTimeout');
-        timeoutError.code = options.method && options.method !== 'GET' ? 'outcomeUnknown' : 'connectionTimeout';
-        throw timeoutError;
+      const timedOut = error.name === 'AbortError' || controller.signal.aborted;
+      if (isWrite && (!response || response.status === 408 || response.status >= 500)) {
+        throw Object.assign(new Error(timedOut ? 'connectionTimeout' : 'outcomeUnknown', { cause: error }), {
+          code: 'outcomeUnknown'
+        });
+      }
+      if (timedOut && !error.status) {
+        throw Object.assign(new Error('connectionTimeout'), { code: 'connectionTimeout' });
       }
       
       // Handle network errors with retry logic
@@ -266,11 +289,20 @@ class RedmineAPI {
     }
   }
 
+  getRetryAfterSeconds(header) {
+    const value = header?.trim() || '';
+    if (/^\d+$/.test(value)) return Math.min(Number(value), 300);
+    const retryAt = /^[A-Za-z]/.test(value) ? Date.parse(value) : NaN;
+    if (!Number.isFinite(retryAt)) return 60;
+    return Math.min(Math.max(Math.ceil((retryAt - Date.now()) / 1000), 0), 300);
+  }
+
   async getCurrentUser() {
     if (!this.currentUser) {
       try {
         const response = await this.request('/users/current.json');
-        this.currentUser = response.user;
+        const id = this.parsePositiveInteger(response.user?.id, 'current user id');
+        this.currentUser = { ...response.user, id };
         console.log('Current user loaded:', { id: this.currentUser.id });
         
         // Try to detect Redmine version from response headers or other means
@@ -468,37 +500,54 @@ class RedmineAPI {
 
   async getIssuesLossless({ onlyMyProjects = true, includeWatchedIssues = false, cursor = null } = {}) {
     const currentUser = await this.getCurrentUser();
+    let scanStartedAt = Date.parse(this.lastResponseDate);
+    const previousWatermark = Date.parse(cursor);
+    // A server clock reset can leave a saved watermark ahead of the data.
+    const fullScan = !Number.isFinite(previousWatermark)
+      || (Number.isFinite(scanStartedAt) && scanStartedAt < previousWatermark - CURSOR_OVERLAP_MS);
+    const overlapStart = fullScan
+      ? null
+      // Redmine's query filters accept ISO timestamps with whole seconds.
+      : new Date(previousWatermark - CURSOR_OVERLAP_MS).toISOString().replace(/\.\d{3}Z$/, 'Z');
     const sources = [];
     if (onlyMyProjects) sources.push({ assigned_to_id: currentUser.id, sourceType: 'assigned' });
     if (includeWatchedIssues) sources.push({ watcher_id: currentUser.id, sourceType: 'watched' });
     if (sources.length === 0) sources.push({ sourceType: 'all' });
     const byEvent = new Map();
     for (const source of sources) {
-      let offset = 0;
-      let totalCount = Infinity;
-      while (offset < totalCount) {
-        const params = new URLSearchParams({ status_id: '*', sort: 'updated_on:asc,id:asc', limit: String(API_PAGE_SIZE), offset: String(offset) });
+      let lastId = 0;
+      while (true) {
+        const params = new URLSearchParams({ status_id: '*', sort: 'id:asc', limit: String(API_PAGE_SIZE) });
         if (source.assigned_to_id) params.set('assigned_to_id', String(source.assigned_to_id));
         if (source.watcher_id) params.set('watcher_id', String(source.watcher_id));
-        if (cursor) {
-          const overlapStart = new Date(new Date(cursor).getTime() - CURSOR_OVERLAP_MS);
-          // Redmine query filters reject fractional seconds even when issue timestamps include them.
-          const redmineTimestamp = overlapStart.toISOString().replace(/\.\d{3}Z$/, 'Z');
-          params.set('updated_on', `>=${redmineTimestamp}`);
-        }
+        if (overlapStart) params.set('updated_on', `>=${overlapStart}`);
+        // Redmine's integer query filter supports >=, so resume at the next ID.
+        if (lastId) params.set('issue_id', `>=${lastId + 1}`);
         const response = await this.request(`/issues.json?${params.toString()}`);
-        const page = Array.isArray(response.issues) ? response.issues : [];
-        totalCount = Number.isFinite(response.total_count) ? response.total_count : offset + page.length;
-        page.forEach(issue => {
-          const key = `${issue.id}:${new Date(issue.updated_on).toISOString()}`;
-          if (!byEvent.has(key)) byEvent.set(key, { ...issue, sourceType: source.sourceType });
-        });
-        if (!page.length) break;
-        offset += Number(response.limit) || API_PAGE_SIZE;
+        if (!Number.isFinite(scanStartedAt)) scanStartedAt = Date.parse(this.lastResponseDate);
+        if (!Array.isArray(response.issues)) throw new Error('Invalid issues response');
+        const page = response.issues;
+        for (const issue of page) {
+          const id = Number(issue.id);
+          const timestamp = Date.parse(issue.updated_on);
+          if (!Number.isSafeInteger(id) || id <= lastId || !Number.isFinite(timestamp)) {
+            throw new Error('Invalid issue or non-advancing issue page');
+          }
+          lastId = id;
+          const key = `${id}:${timestamp}`;
+          if (!byEvent.has(key)) byEvent.set(key, { ...issue, id, sourceType: source.sourceType });
+        }
+        const reportedLimit = Number(response.limit);
+        const totalCount = Number(response.total_count);
+        if (!page.length || (reportedLimit > 0 && page.length < reportedLimit)
+          || (Number.isFinite(totalCount) && totalCount <= page.length)) break;
       }
     }
     const issues = Array.from(byEvent.values()).sort((a, b) => new Date(a.updated_on) - new Date(b.updated_on) || a.id - b.id);
-    return { issues, total_count: issues.length, offset: 0, limit: API_PAGE_SIZE };
+    return {
+      issues, total_count: issues.length, offset: 0, limit: API_PAGE_SIZE, fullScan,
+      scanStartedAt: Number.isFinite(scanStartedAt) ? new Date(scanStartedAt).toISOString() : null
+    };
   }
 
   async reconcileIssueIds(issueIds) {
@@ -508,7 +557,7 @@ class RedmineAPI {
         const response = await this.request(`/issues/${issueId}.json`);
         if (response.issue) results.push({ ...response.issue, sourceType: 'reconciled' });
       } catch (error) {
-        if (/not found|forbidden|404|403/i.test(error.message)) results.push({ id: Number(issueId), unavailable: true, sourceType: 'reconciled', errorCode: 'unavailable' });
+        if (error.status === 404 || error.status === 403 || /not found|forbidden/i.test(error.message)) results.push({ id: Number(issueId), unavailable: true, sourceType: 'reconciled', errorCode: 'unavailable' });
         else throw error;
       }
     }
@@ -567,11 +616,11 @@ class RedmineAPI {
   }
 
   isPermissionError(error) {
-    return typeof error?.message === 'string' && /403|forbidden/i.test(error.message);
+    return error?.status === 403 || (error?.status === undefined && /403|forbidden/i.test(error?.message));
   }
 
   isNotFoundError(error) {
-    return typeof error?.message === 'string' && /404|not found/i.test(error.message);
+    return error?.status === 404 || (error?.status === undefined && /404|not found/i.test(error?.message));
   }
 
   normalizeStatusOptions(statuses) {
@@ -618,9 +667,9 @@ class RedmineAPI {
     return Array.from(assigneeMap.values()).sort((left, right) => left.name.localeCompare(right.name));
   }
 
-  async getIssueDetails(issueId) {
+  async getIssueDetails(issueId, { includeJournals = false } = {}) {
     const queryParams = new URLSearchParams({
-      include: 'allowed_statuses'
+      include: includeJournals ? 'allowed_statuses,journals' : 'allowed_statuses'
     });
 
     return this.request(this.buildIssueEndpoint(issueId, queryParams));
@@ -628,11 +677,7 @@ class RedmineAPI {
 
   async getProjectMemberships(projectId) {
     const safeProjectId = this.parsePositiveInteger(projectId, 'project id');
-    const queryParams = new URLSearchParams({
-      limit: '100'
-    });
-
-    return this.request(`/projects/${safeProjectId}/memberships.json?${queryParams.toString()}`);
+    return this.getCollection(`/projects/${safeProjectId}/memberships.json`, 'memberships');
   }
 
   async getIssueStatuses() {
@@ -640,37 +685,45 @@ class RedmineAPI {
   }
 
   async getProjects() {
-    const allProjects = [];
-    const pageSize = 100;
+    return this.getCollection('/projects.json', 'projects');
+  }
+
+  async getCollection(endpoint, resource) {
+    const items = [];
+    const seenIds = new Set();
     let offset = 0;
 
     while (true) {
       const queryParams = new URLSearchParams({
-        limit: String(pageSize),
+        limit: String(API_PAGE_SIZE),
         offset: String(offset)
       });
-      const response = await this.request(`/projects.json?${queryParams.toString()}`);
-      const projects = Array.isArray(response.projects) ? response.projects : [];
-      const totalCount = Number.isSafeInteger(response.total_count)
-        ? response.total_count
-        : projects.length;
-
-      allProjects.push(...projects);
-
-      if (projects.length === 0 || allProjects.length >= totalCount || projects.length < pageSize) {
+      const response = await this.request(`${endpoint}?${queryParams}`);
+      const page = response[resource];
+      const totalCount = Number.isSafeInteger(response.total_count) && response.total_count >= 0
+        ? response.total_count : null;
+      if (!Array.isArray(page) || (response.offset !== undefined && response.offset !== offset)) {
+        throw new Error('Invalid response format');
+      }
+      if (page.length === 0) {
+        if (totalCount !== null && offset < totalCount) throw new Error('Invalid response format');
         break;
       }
-
-      offset += projects.length;
+      if (offset > 0 && page.every(item => seenIds.has(item?.id))) throw new Error('Invalid response format');
+      page.forEach(item => {
+        if (!seenIds.has(item?.id)) items.push(item);
+        if (item?.id !== undefined) seenIds.add(item.id);
+      });
+      offset += page.length;
+      const pageLimit = Number.isSafeInteger(response.limit) && response.limit > 0 ? response.limit : API_PAGE_SIZE;
+      if (totalCount !== null ? offset >= totalCount : page.length < pageLimit) break;
     }
 
-    return {
-      projects: allProjects
-    };
+    return { [resource]: items };
   }
 
-  async getIssueActionContext(issueId) {
-    const issueResponse = await this.getIssueDetails(issueId);
+  async getIssueActionContext(issueId, options) {
+    const issueResponse = await this.getIssueDetails(issueId, options);
     const issue = issueResponse.issue;
 
     if (!issue || !Number.isInteger(issue.id)) {
@@ -678,7 +731,7 @@ class RedmineAPI {
     }
 
     let statusOptions = this.normalizeStatusOptions(issue.allowed_statuses);
-    if (statusOptions.length === 0) {
+    if (!Object.hasOwn(issue, 'allowed_statuses')) {
       const statusResponse = await this.getIssueStatuses();
       statusOptions = this.normalizeStatusOptions(statusResponse.issue_statuses);
     }
@@ -720,12 +773,14 @@ class RedmineAPI {
       throw new Error('No issue changes provided');
     }
 
-    return this.request(this.buildIssueEndpoint(issueId), {
+    const result = await this.request(this.buildIssueEndpoint(issueId), {
       method: 'PUT',
       body: JSON.stringify({
         issue: sanitizedIssueData
       })
     });
+    this.clearCache();
+    return result;
   }
 
   buildIssueUpdateData(changes = {}) {
@@ -898,12 +953,16 @@ class NotificationManager {
     this.settings = this.getDefaultSettings();
     this.settingsLoaded = false;
     this.settingsLoadPromise = undefined;
-    this.translations = {};
-    this.currentLanguage = 'en';
+    this.settingsRevision = 0;
+    this.configRevision = 0;
+    this.credentialBindingId = undefined;
+    this.i18n = new globalThis.I18nManager();
     const profileStateManagerClass = globalThis.ProfileStateManager;
     this.profileState = profileStateManagerClass ? new profileStateManagerClass(chrome.storage) : null;
     this.activeProfile = null;
     this.checkPromise = null;
+    this.profileMutations = new Map();
+    this.activeIssueWrites = new Set();
     this.loadSettings().catch(error => {
       console.error('Failed to preload settings:', error);
     });
@@ -930,46 +989,15 @@ class NotificationManager {
   }
 
   async loadLanguage() {
-    try {
-      // Get language preference from settings
-      const result = await chrome.storage.sync.get(['language']);
-      const languageSettings = this.normalizeStorageResult(result);
-      this.currentLanguage = languageSettings.language || 'en';
-      
-      // Load translations
-      const response = await fetch(`_locales/${this.currentLanguage}/messages.json`);
-      this.translations = await response.json();
-      
-      console.log(`Language loaded: ${this.currentLanguage}`);
-    } catch (error) {
-      console.error('Failed to load language:', error);
-      // Fallback to English if loading fails
-      if (this.currentLanguage !== 'en') {
-        this.currentLanguage = 'en';
-        await this.loadLanguage();
-      }
-    }
+    return this.i18n.loadLanguage();
   }
 
   translate(key, substitutions = []) {
-    const translation = this.translations[key];
-    if (!translation) {
-      console.warn(`Translation missing for key: ${key}`);
-      return key;
-    }
-    
-    let message = translation.message;
-    if (substitutions.length > 0) {
-      substitutions.forEach((sub, index) => {
-        message = message.replace(`$${index + 1}`, sub);
-      });
-    }
-    
-    return message;
+    return this.i18n.translate(key, substitutions);
   }
 
   getFallbackTranslation(key, fallbackMessage) {
-    return this.translations[key]?.message || fallbackMessage;
+    return this.i18n.getTranslations()[key]?.message || fallbackMessage;
   }
 
   normalizeStorageResult(result) {
@@ -1007,9 +1035,9 @@ class NotificationManager {
       .sort((left, right) => left.name.localeCompare(right.name) || left.id - right.id);
   }
 
-  async loadCachedNotificationProjects(redmineUrl) {
-    if (this.activeProfile && this.profileState) {
-      const cacheEntry = await this.profileState.read(this.activeProfile.profileId, 'projectCache', null);
+  async loadCachedNotificationProjects(redmineUrl, profileId = this.activeProfile?.profileId) {
+    if (profileId && this.profileState) {
+      const cacheEntry = await this.profileState.read(profileId, 'projectCache', null);
       if (!cacheEntry || cacheEntry.redmineUrl !== redmineUrl) return undefined;
       const fetchedAt = Number(cacheEntry.fetchedAt);
       if (!Number.isFinite(fetchedAt) || Date.now() - fetchedAt > NOTIFICATION_PROJECT_CACHE_TTL_MS) return undefined;
@@ -1036,11 +1064,11 @@ class NotificationManager {
     };
   }
 
-  async saveNotificationProjectsCache(redmineUrl, projects) {
+  async saveNotificationProjectsCache(redmineUrl, projects, profileId = this.activeProfile?.profileId) {
     const normalizedProjects = this.normalizeProjectMetadataRecords(projects);
     const cacheEntry = { redmineUrl, fetchedAt: Date.now(), projects: normalizedProjects };
-    if (this.activeProfile && this.profileState) {
-      await this.profileState.write(this.activeProfile.profileId, 'projectCache', cacheEntry);
+    if (profileId && this.profileState) {
+      await this.profileState.write(profileId, 'projectCache', cacheEntry);
     } else {
       await chrome.storage.local.set({ [NOTIFICATION_PROJECT_CACHE_STORAGE_KEY]: cacheEntry });
     }
@@ -1132,17 +1160,33 @@ class NotificationManager {
   }
 
   applyNotificationHistoryRetention(records) {
-    return records
+    return (Array.isArray(records) ? records : [])
       .map(record => this.normalizeNotificationHistoryRecord(record))
       .filter(Boolean)
       .sort((left, right) => right.updatedOn - left.updatedOn)
       .slice(0, this.notificationHistoryLimit);
   }
 
-  async loadNotificationHistory() {
-    if (this.activeProfile && this.profileState) {
-      const history = await this.profileState.read(this.activeProfile.profileId, 'history', []);
-      return this.applyNotificationHistoryRetention(history);
+  withProfileMutation(profileId, task) {
+    const key = profileId ?? null;
+    const previous = this.profileMutations.get(key) || Promise.resolve();
+    const current = previous.catch(() => {}).then(task);
+    this.profileMutations.set(key, current);
+    return current.finally(() => {
+      if (this.profileMutations.get(key) === current) this.profileMutations.delete(key);
+    });
+  }
+
+  async loadNotificationHistory(profileId = this.activeProfile?.profileId) {
+    if (this.profileState) {
+      if (!profileId) return [];
+      const serverScope = this.activeProfile?.profileId === profileId ? this.activeProfile.serverScope : null;
+      const history = await this.profileState.read(profileId, 'history', []);
+      const scopedHistory = serverScope && Array.isArray(history)
+        ? history.filter(record => record?.profileId === profileId
+          && this.profileState.matchesIssueUrl(serverScope, record.url, record.issueId))
+        : history;
+      return this.applyNotificationHistoryRetention(scopedHistory);
     }
     const result = this.normalizeStorageResult(
       await chrome.storage.local.get([this.notificationHistoryStorageKey])
@@ -1160,8 +1204,8 @@ class NotificationManager {
       .map(record => this.serializeNotificationHistoryRecord(record))
       .filter(Boolean);
 
-    if (this.activeProfile && this.profileState) {
-      await this.profileState.write(this.activeProfile.profileId, 'history', serializedHistory);
+    if (this.profileState) {
+      await this.profileState.write(this.activeProfile?.profileId, 'history', serializedHistory);
     } else {
       await chrome.storage.local.set({ [this.notificationHistoryStorageKey]: serializedHistory });
     }
@@ -1200,7 +1244,13 @@ class NotificationManager {
       return this.settingsLoadPromise;
     }
 
-    this.settingsLoadPromise = this.loadSettingsInternal({ notifyPermissionRecovery });
+    this.settingsLoadPromise = (async () => {
+      let revision;
+      do {
+        revision = this.settingsRevision;
+        await this.loadSettingsInternal({ notifyPermissionRecovery });
+      } while (revision !== this.settingsRevision);
+    })();
 
     try {
       return await this.settingsLoadPromise;
@@ -1211,6 +1261,7 @@ class NotificationManager {
 
   async loadSettingsInternal({ notifyPermissionRecovery = false } = {}) {
     const settingsAtStart = this.settings;
+    const revision = this.settingsRevision;
     const configManagerClass = globalThis.ConfigManager;
     if (configManagerClass?.migrateLegacyApiKey) {
       await configManagerClass.migrateLegacyApiKey();
@@ -1231,7 +1282,7 @@ class NotificationManager {
               'includeWatchedIssues'
             ]
       ),
-      chrome.storage.local.get(['apiKey'])
+      chrome.storage.local.get(['apiKey', 'credentialBindingV1'])
     ]);
 
     const loadedSettings = configManagerClass?.normalizeRuntimeSettings
@@ -1239,7 +1290,13 @@ class NotificationManager {
       : this.getDefaultSettings();
     // Do not let an older asynchronous load overwrite settings explicitly replaced
     // while storage reads were in flight (for example immediately after saving credentials).
-    if (this.settings !== settingsAtStart) return this.settings;
+    if (revision !== this.settingsRevision || this.settings !== settingsAtStart) return;
+    const bindingId = localResult?.credentialBindingV1?.bindingId;
+    if (settingsAtStart.redmineUrl !== loadedSettings.redmineUrl || settingsAtStart.apiKey !== loadedSettings.apiKey
+        || this.credentialBindingId !== bindingId) {
+      this.invalidateConnection();
+    }
+    this.credentialBindingId = bindingId;
     this.settings = loadedSettings;
     this.settingsLoaded = true;
 
@@ -1270,45 +1327,109 @@ class NotificationManager {
     return this.settings;
   }
 
-  async resolveActiveProfile(apiClient) {
-    if (!this.profileState) return null;
-    const api = apiClient || await this.createApiClient();
-    const user = await api.getCurrentUser();
-    const identity = await this.profileState.createProfileIdentity(
-      this.settings.redmineUrl, user.id, this.settings.apiKey
-    );
-    if (this.activeProfile?.profileId === identity.profileId) return this.activeProfile;
-    if (this.activeProfile?.profileId && this.activeProfile.profileId !== identity.profileId) {
-      await this.clearRetryMetadata();
-    }
-    this.activeProfile = await this.profileState.initializeAndActivate(identity);
-    this.settings.readNotifications = await this.profileState.read(identity.profileId, 'readIds', []);
+  invalidateConnection() {
+    this.configRevision += 1;
+    this.activeProfile = null;
     this.notifications.clear();
-    return this.activeProfile;
+    this.updateBadge(0);
   }
 
-  async restoreActiveProfile() {
-    if (!this.profileState || !this.settings.redmineUrl) return null;
-    const restored = await this.profileState.restoreActiveProfile(this.settings.redmineUrl);
+  async captureConfigContext() {
+    await this.ensureSettingsLoaded();
+    const { redmineUrl, apiKey } = this.settings;
+    if (!redmineUrl || !apiKey) throw new Error('missingRequiredSettings');
+    const server = globalThis.ConfigManager.validateRedmineUrl(redmineUrl);
+    if (!server.valid) throw new Error(server.messageKey);
+    return Object.freeze({
+      redmineUrl: server.normalizedUrl,
+      apiKey,
+      serverScope: server.normalizedUrl,
+      bindingId: this.credentialBindingId,
+      revision: this.configRevision,
+      settings: Object.freeze({ ...this.settings })
+    });
+  }
+
+  assertConfigContext(context) {
+    if (context.revision !== this.configRevision || context.apiKey !== this.settings.apiKey
+        || context.serverScope !== globalThis.ConfigManager.validateRedmineUrl(this.settings.redmineUrl).normalizedUrl
+        || context.bindingId !== this.credentialBindingId) {
+      const error = new Error('profileMismatch');
+      error.code = 'profileMismatch';
+      throw error;
+    }
+  }
+
+  async assertProfileContext(context, profileId) {
+    this.assertConfigContext(context);
+    if (!this.profileState) return;
+    if (!profileId || this.activeProfile?.profileId !== profileId) {
+      const error = new Error('profileMismatch');
+      error.code = 'profileMismatch';
+      throw error;
+    }
+    await this.profileState.assertActiveProfile(profileId);
+    this.assertConfigContext(context);
+  }
+
+  async resolveActiveProfile(apiClient, context) {
+    if (!this.profileState) return null;
+    const connection = context || await this.captureConfigContext();
+    const api = apiClient || await this.createApiClient(connection);
+    const user = await api.getCurrentUser();
+    this.assertConfigContext(connection);
+    const identity = await this.profileState.createProfileIdentity(
+      connection.redmineUrl, user.id, connection.apiKey, connection.bindingId
+    );
+    return this.withProfileMutation(identity.profileId, async () => {
+      this.assertConfigContext(connection);
+      if (this.activeProfile?.profileId === identity.profileId) return this.activeProfile;
+      if (this.activeProfile?.profileId) await this.clearRetryMetadata();
+      const active = await this.profileState.initializeAndActivate(identity, () => this.assertConfigContext(connection));
+      this.assertConfigContext(connection);
+      this.activeProfile = active;
+      this.notifications.clear();
+      return active;
+    });
+  }
+
+  async restoreActiveProfile(context) {
+    if (!this.profileState) return null;
+    await this.ensureSettingsLoaded();
+    if (!this.settings.redmineUrl || !this.settings.apiKey) return null;
+    const connection = context || await this.captureConfigContext();
+    this.assertConfigContext(connection);
+    const restored = await this.profileState.restoreActiveProfile(connection.redmineUrl);
+    this.assertConfigContext(connection);
     if (restored) {
       this.activeProfile = restored;
-      this.settings.readNotifications = await this.profileState.read(restored.profileId, 'readIds', []);
     }
     return restored;
   }
 
-  async requireProfile(profileId = this.activeProfile?.profileId) {
-    if (!this.activeProfile) await this.resolveActiveProfile();
-    await this.profileState?.assertActiveProfile(profileId);
+  async requireProfile(profileId, context) {
+    if (!this.profileState) return this.activeProfile;
+    const connection = context || await this.captureConfigContext();
+    if (!this.activeProfile) await this.restoreActiveProfile(connection);
+    if (!profileId && !this.activeProfile) await this.resolveActiveProfile(undefined, connection);
+    await this.assertProfileContext(connection, profileId || this.activeProfile?.profileId);
     return this.activeProfile;
   }
 
-  async assertNotificationOwnership(notificationId, profileId) {
-    await this.requireProfile(profileId);
-    if (!notificationId) return;
+  async assertNotificationOwnership(notificationId, profileId, context, issueId) {
+    if (!this.profileState) return this.activeProfile;
+    if (!profileId || !notificationId) throw new Error('profileMismatch');
+    const profile = await this.requireProfile(profileId, context);
     const history = await this.loadNotificationHistory();
     const record = this.notifications.get(notificationId) || history.find(item => item.id === notificationId);
-    if (!record || record.profileId !== this.activeProfile.profileId) throw new Error('profileMismatch');
+    if (!record || record.profileId !== profile.profileId
+        || (issueId !== undefined && record.issueId !== Number(issueId))
+        || (context && this.profileState.matchesIssueUrl
+          && !this.profileState.matchesIssueUrl(context.serverScope, record.url, record.issueId))) {
+      throw new Error('profileMismatch');
+    }
+    if (context) await this.assertProfileContext(context, profile.profileId);
+    return profile;
   }
 
   resolveErrorMessage(message) {
@@ -1328,14 +1449,14 @@ class NotificationManager {
     return message;
   }
 
-  getConfiguredHostPermissionState() {
-    if (!this.settings?.redmineUrl || !this.settings?.apiKey) {
+  getConfiguredHostPermissionState(settings = this.settings) {
+    if (!settings?.redmineUrl || !settings?.apiKey) {
       return { configured: false };
     }
 
     const configManagerClass = globalThis.ConfigManager;
     const validation = configManagerClass?.validateRedmineUrl
-      ? configManagerClass.validateRedmineUrl(this.settings.redmineUrl)
+      ? configManagerClass.validateRedmineUrl(settings.redmineUrl)
       : { valid: true, originPattern: undefined };
 
     if (!validation.valid) {
@@ -1465,8 +1586,8 @@ class NotificationManager {
     }
   }
 
-  async ensureConfiguredHostAccess() {
-    const permissionState = this.getConfiguredHostPermissionState();
+  async ensureConfiguredHostAccess(context) {
+    const permissionState = this.getConfiguredHostPermissionState(context);
     if (!permissionState.configured) {
       return;
     }
@@ -1486,37 +1607,35 @@ class NotificationManager {
     }
   }
 
-  async createApiClient() {
-    await this.ensureSettingsLoaded();
-
-    if (!this.settings.redmineUrl || !this.settings.apiKey) {
-      throw new Error('missingRequiredSettings');
-    }
-
-    await this.ensureConfiguredHostAccess();
-    return new RedmineAPI(this.settings.redmineUrl, this.settings.apiKey);
+  async createApiClient(context) {
+    const connection = context || await this.captureConfigContext();
+    this.assertConfigContext(connection);
+    await this.ensureConfiguredHostAccess(connection);
+    this.assertConfigContext(connection);
+    return new RedmineAPI(connection.redmineUrl, connection.apiKey);
   }
 
   async getNotificationProjects({ forceRefresh = false } = {}) {
-    await this.ensureSettingsLoaded();
-
-    if (!this.settings.redmineUrl || !this.settings.apiKey) {
-      throw new Error('missingRequiredSettings');
-    }
-
-    const api = await this.createApiClient();
-    await this.restoreActiveProfile();
-    if (!this.activeProfile) await this.resolveActiveProfile(api);
+    const connection = await this.captureConfigContext();
+    const api = await this.createApiClient(connection);
+    const profile = this.activeProfile
+      || await this.restoreActiveProfile(connection)
+      || await this.resolveActiveProfile(api, connection);
+    const profileId = profile?.profileId;
+    api.beforeRequest = () => this.assertProfileContext(connection, profileId);
 
     if (!forceRefresh) {
-      const cachedProjects = await this.loadCachedNotificationProjects(this.settings.redmineUrl);
+      const cachedProjects = await this.loadCachedNotificationProjects(connection.redmineUrl, profileId);
+      await api.beforeRequest();
       if (cachedProjects) {
         return cachedProjects;
       }
     }
 
     const response = await api.getProjects();
-    const projects = await this.saveNotificationProjectsCache(this.settings.redmineUrl, response.projects);
+    await api.beforeRequest();
+    const projects = await this.saveNotificationProjectsCache(connection.redmineUrl, response.projects, profileId);
+    await api.beforeRequest();
 
     return {
       cached: false,
@@ -1524,16 +1643,18 @@ class NotificationManager {
     };
   }
 
-  buildNotificationFromIssue(issue, existingNotification = {}) {
+  buildNotificationFromIssue(issue, existingNotification = {}, {
+    profileId = this.activeProfile?.profileId, settings = this.settings
+  } = {}) {
     const lastSeenState = existingNotification.lastSeenState || this.buildIssueSnapshot(issue);
     const updatedOn = new Date(issue.updated_on);
 
     return {
       id: typeof existingNotification.id === 'string' && existingNotification.id
         ? existingNotification.id
-        : this.createNotificationRecordId(issue, updatedOn),
+        : this.createNotificationRecordId(issue, updatedOn, settings),
       issueId: issue.id,
-      profileId: this.activeProfile?.profileId || existingNotification.profileId || '',
+      profileId: profileId || existingNotification.profileId || '',
       title: `#${issue.id}: ${issue.subject}`,
       project: issue.project?.name || this.translate('unknownProject'),
       author: issue.author?.name || this.translate('unknownAuthor'),
@@ -1543,7 +1664,7 @@ class NotificationManager {
       assigneeName: issue.assigned_to?.name || '',
       projectId: issue.project?.id,
       updatedOn,
-      url: `${this.settings.redmineUrl}/issues/${issue.id}`,
+      url: `${settings.redmineUrl}/issues/${issue.id}`,
       read: existingNotification.read === true,
       isUpdated: existingNotification.isUpdated === true,
       bundleCount: Number.isSafeInteger(existingNotification.bundleCount) && existingNotification.bundleCount > 0
@@ -1605,10 +1726,10 @@ class NotificationManager {
     return changes;
   }
 
-  getNotificationProjectRules() {
+  getNotificationProjectRules(settings = this.settings) {
     const configManagerClass = globalThis.ConfigManager;
     if (configManagerClass?.normalizeNotificationProjectRules) {
-      return configManagerClass.normalizeNotificationProjectRules(this.settings?.notificationProjectRules);
+      return configManagerClass.normalizeNotificationProjectRules(settings?.notificationProjectRules);
     }
 
     return {
@@ -1618,10 +1739,10 @@ class NotificationManager {
     };
   }
 
-  getNotificationChangeFilters() {
+  getNotificationChangeFilters(settings = this.settings) {
     const configManagerClass = globalThis.ConfigManager;
     if (configManagerClass?.normalizeNotificationChangeFilters) {
-      return configManagerClass.normalizeNotificationChangeFilters(this.settings?.notificationChangeFilters);
+      return configManagerClass.normalizeNotificationChangeFilters(settings?.notificationChangeFilters);
     }
 
     return {
@@ -1633,10 +1754,10 @@ class NotificationManager {
     };
   }
 
-  getNotificationQuietHours() {
+  getNotificationQuietHours(settings = this.settings) {
     const configManagerClass = globalThis.ConfigManager;
     if (configManagerClass?.normalizeNotificationQuietHours) {
-      return configManagerClass.normalizeNotificationQuietHours(this.settings?.notificationQuietHours);
+      return configManagerClass.normalizeNotificationQuietHours(settings?.notificationQuietHours);
     }
 
     return {
@@ -1646,10 +1767,10 @@ class NotificationManager {
     };
   }
 
-  getNotificationBundling() {
+  getNotificationBundling(settings = this.settings) {
     const configManagerClass = globalThis.ConfigManager;
     if (configManagerClass?.normalizeNotificationBundling) {
-      return configManagerClass.normalizeNotificationBundling(this.settings?.notificationBundling);
+      return configManagerClass.normalizeNotificationBundling(settings?.notificationBundling);
     }
 
     return {
@@ -1658,11 +1779,11 @@ class NotificationManager {
     };
   }
 
-  createNotificationRecordId(issue, updatedOn = issue?.updated_on) {
+  createNotificationRecordId(issue, updatedOn = issue?.updated_on, settings = this.settings) {
     const normalizedIssueId = Number.isInteger(issue?.id)
       ? issue.id
       : Number.parseInt(issue?.issueId, 10);
-    const bundling = this.getNotificationBundling();
+    const bundling = this.getNotificationBundling(settings);
 
     if (!bundling.enabled || !Number.isSafeInteger(normalizedIssueId) || normalizedIssueId <= 0) {
       return `issue_${normalizedIssueId}`;
@@ -1692,8 +1813,8 @@ class NotificationManager {
     return this.getNotificationsForIssue(issueId)[0];
   }
 
-  findBundlingTarget(issueId, updatedOn) {
-    const bundling = this.getNotificationBundling();
+  findBundlingTarget(issueId, updatedOn, issueHistory, settings = this.settings) {
+    const bundling = this.getNotificationBundling(settings);
     if (!bundling.enabled) {
       return undefined;
     }
@@ -1709,7 +1830,10 @@ class NotificationManager {
 
     const bundlingWindowMs = bundling.windowMinutes * 60 * 1000;
 
-    return this.getNotificationsForIssue(issueId).find(notification => {
+    const candidates = issueHistory
+      ? Array.from(issueHistory.values()).sort((left, right) => right.updatedOn - left.updatedOn)
+      : this.getNotificationsForIssue(issueId);
+    return candidates.find(notification => {
       const notificationTimestamp = notification.updatedOn instanceof Date
         ? notification.updatedOn.getTime()
         : new Date(notification.updatedOn).getTime();
@@ -1744,8 +1868,8 @@ class NotificationManager {
     return Array.from(mergedByField.values());
   }
 
-  isProjectNotificationEligible(projectId) {
-    const projectRules = this.getNotificationProjectRules();
+  isProjectNotificationEligible(projectId, settings = this.settings) {
+    const projectRules = this.getNotificationProjectRules(settings);
     const normalizedProjectId = Number.parseInt(projectId, 10);
     const hasProjectId = Number.isSafeInteger(normalizedProjectId) && normalizedProjectId > 0;
 
@@ -1803,8 +1927,8 @@ class NotificationManager {
     return Array.from(categories);
   }
 
-  areNotificationChangeCategoriesEnabled(changeCategories) {
-    const changeFilters = this.getNotificationChangeFilters();
+  areNotificationChangeCategoriesEnabled(changeCategories, settings = this.settings) {
+    const changeFilters = this.getNotificationChangeFilters(settings);
     const normalizedCategories = Array.isArray(changeCategories) && changeCategories.length > 0
       ? changeCategories
       : ['generic'];
@@ -1818,8 +1942,8 @@ class NotificationManager {
     });
   }
 
-  isWithinQuietHours(referenceTime = new Date()) {
-    const quietHours = this.getNotificationQuietHours();
+  isWithinQuietHours(referenceTime = new Date(), settings = this.settings) {
+    const quietHours = this.getNotificationQuietHours(settings);
     if (!quietHours.enabled) {
       return false;
     }
@@ -1842,8 +1966,8 @@ class NotificationManager {
     return currentTotalMinutes >= startTotalMinutes || currentTotalMinutes < endTotalMinutes;
   }
 
-  evaluateNotificationCandidate(issue, previousState, currentState) {
-    if (!this.isProjectNotificationEligible(issue?.project?.id)) {
+  evaluateNotificationCandidate(issue, previousState, currentState, settings = this.settings) {
+    if (!this.isProjectNotificationEligible(issue?.project?.id, settings)) {
       return {
         retain: false,
         deliver: false,
@@ -1852,7 +1976,7 @@ class NotificationManager {
     }
 
     if (!previousState) {
-      const quietHoursSuppressed = this.isWithinQuietHours();
+      const quietHoursSuppressed = this.isWithinQuietHours(undefined, settings);
 
       return {
         retain: true,
@@ -1863,7 +1987,7 @@ class NotificationManager {
     }
 
     const changeCategories = this.classifyIssueUpdate(previousState, currentState, issue);
-    if (!this.areNotificationChangeCategoriesEnabled(changeCategories)) {
+    if (!this.areNotificationChangeCategoriesEnabled(changeCategories, settings)) {
       return {
         retain: false,
         deliver: false,
@@ -1872,7 +1996,7 @@ class NotificationManager {
       };
     }
 
-    const quietHoursSuppressed = this.isWithinQuietHours();
+    const quietHoursSuppressed = this.isWithinQuietHours(undefined, settings);
 
     return {
       retain: true,
@@ -1882,41 +2006,70 @@ class NotificationManager {
     };
   }
 
-  async syncUpdatedIssue(issue) {
-    const currentState = this.buildIssueSnapshot(issue);
-    const bundlingTarget = this.findBundlingTarget(issue.id, currentState.updatedOn);
-    const notificationId = bundlingTarget?.id || this.createNotificationRecordId(issue, currentState.updatedOn);
-    const existingNotification = bundlingTarget
-      || this.notifications.get(notificationId)
-      || this.findLatestNotificationForIssue(issue.id)
-      || {};
-    const changeSummary = existingNotification.lastSeenState
-      ? this.buildIssueChangeSummary(existingNotification.lastSeenState, currentState)
-      : [];
-    const syncedNotification = this.buildNotificationFromIssue(issue, {
-      ...existingNotification,
-      id: notificationId,
-      isUpdated: false,
-      bundleCount: bundlingTarget
-        ? Math.max(existingNotification.bundleCount || 1, 1) + 1
-        : 1,
-      changeSummary: bundlingTarget
-        ? this.mergeChangeSummary(existingNotification.changeSummary, changeSummary)
-        : changeSummary,
-      lastSeenState: currentState
+  isConfirmedIssueAction(issue, current, previous, userId, changes) {
+    if (!previous || !userId || current.updatedOn <= previous.updatedOn || !Array.isArray(issue.journals)) return false;
+    const recentJournals = issue.journals.filter(journal => Date.parse(journal.created_on) > previous.updatedOn);
+    if (recentJournals.length !== 1) return false;
+    const [journal] = recentJournals;
+    if (Number(journal.user?.id) !== userId || Date.parse(journal.created_on) !== current.updatedOn) return false;
+    if ((journal.notes || '').trim() !== (typeof changes.reply === 'string' ? changes.reply.trim() : '')) return false;
+
+    const expected = new Map();
+    if (changes.statusId) expected.set('status_id', Number(changes.statusId));
+    if (changes.assigneeId) expected.set('assigned_to_id', Number(changes.assigneeId));
+    if ((changes.statusId && issue.status?.id !== Number(changes.statusId)) ||
+      (changes.assigneeId && issue.assigned_to?.id !== Number(changes.assigneeId))) return false;
+    if (!Array.isArray(journal.details) || !journal.details.every(detail =>
+      detail.property === 'attr' && expected.get(detail.name) === Number(detail.new_value))) return false;
+
+    const actual = new Set(journal.details.map(detail => detail.name));
+    const allowedChanges = new Set();
+    if (actual.has('status_id')) allowedChanges.add('status');
+    if (actual.has('assigned_to_id')) allowedChanges.add('assignee');
+    return this.buildIssueChangeSummary(previous, current).every(change => allowedChanges.has(change.field));
+  }
+
+  async syncUpdatedIssue(issue, { config, profile, changes, notificationId }) {
+    const profileId = profile?.profileId;
+    return this.withProfileMutation(profileId, async () => {
+      if (profileId) await this.assertProfileContext(config, profileId);
+      const history = await this.loadNotificationHistory(profileId);
+      const existing = history.find(record => record.id === notificationId)
+        || history.find(record => record.issueId === issue.id)
+        || this.notifications.get(notificationId)
+        || this.notifications.get(this.createNotificationRecordId(issue))
+        || this.findLatestNotificationForIssue(issue.id)
+        || {};
+      const current = this.buildIssueSnapshot(issue);
+      const notification = this.buildNotificationFromIssue(issue, {
+        ...existing,
+        id: existing.id || notificationId,
+        isUpdated: false,
+        changeSummary: this.buildIssueChangeSummary(existing.lastSeenState, current),
+        lastSeenState: current
+      }, profileId ? { profileId, settings: config.settings } : undefined);
+      if (!profileId) return notification;
+
+      const issueStates = await this.profileState.read(profileId, 'issueStates', {});
+      await this.assertProfileContext(config, profileId);
+      const previous = issueStates[issue.id];
+      if (previous?.updatedOn > current.updatedOn && existing.id) return existing;
+      // Only advance the saved snapshot when Redmine's journal identifies this action alone.
+      if (!this.isConfirmedIssueAction(issue, current, previous, profile.userId, changes)) return notification;
+
+      const retained = this.applyNotificationHistoryRetention([
+        notification,
+        ...history.filter(record => record.id !== notification.id)
+      ]);
+      await this.profileState.writeBatch(profileId, {
+        issueStates: { ...issueStates, [issue.id]: current },
+        history: retained.map(record => this.serializeNotificationHistoryRecord(record))
+      });
+      await this.assertProfileContext(config, profileId);
+      this.notifications = new Map(retained.map(record => [record.id, record]));
+      this.updateBadgeFromHistory(retained);
+      return notification;
     });
-
-    this.notifications.set(notificationId, syncedNotification);
-    const retainedHistory = await this.mergeNotificationHistory([syncedNotification], {
-      readNotificationIds: this.settings.readNotifications
-    });
-
-    const unreadCount = retainedHistory
-      .filter(notification => !notification.read)
-      .length;
-    this.updateBadge(unreadCount);
-
-    return syncedNotification;
   }
 
   formatIssueActionContext(context) {
@@ -1930,7 +2083,7 @@ class NotificationManager {
 
   resolveIssueActionError(error) {
     if (typeof error?.message === 'string') {
-      if (/403|forbidden/i.test(error.message)) {
+      if (error.status === 403 || (error.status === undefined && /403|forbidden/i.test(error.message))) {
         return this.translate('permissionDenied');
       }
 
@@ -1956,50 +2109,105 @@ class NotificationManager {
 
   async getIssueActionContext(issueId, profileId, notificationId) {
     try {
-      await this.assertNotificationOwnership(notificationId, profileId);
-      const api = await this.createApiClient();
+      const config = this.profileState ? await this.captureConfigContext() : undefined;
+      const profile = await this.assertNotificationOwnership(notificationId, profileId, config, issueId);
+      const api = await this.createApiClient(config);
+      if (profile) api.beforeRequest = () => this.assertProfileContext(config, profile.profileId);
       const context = await api.getIssueActionContext(issueId);
+      const pending = profile
+        ? await this.profileState.read(profile.profileId, 'issueWriteIntents', {})
+        : {};
+      await api.beforeRequest?.();
 
       return {
         success: true,
-        context: this.formatIssueActionContext(context)
+        context: this.formatIssueActionContext(context),
+        requiresVerification: Boolean(pending[Number(issueId)])
       };
     } catch (error) {
       return {
         success: false,
         error: this.resolveIssueActionError(error),
-        status: error.code === 'outcomeUnknown' ? 'outcomeUnknown' : 'failure',
-        requiresRefetch: error.code === 'outcomeUnknown'
+        status: 'failure',
+        requiresRefetch: false
       };
     }
   }
 
-  async executeIssueAction(issueId, profileId, notificationId, actionCallback) {
+  async reserveIssueWrite(config, profileId, issueId, allowRetryAfterVerification) {
+    const key = `${profileId}:${issueId}`;
+    await this.withProfileMutation(profileId, async () => {
+      await this.assertProfileContext(config, profileId);
+      const intents = await this.profileState.read(profileId, 'issueWriteIntents', {});
+      if (this.activeIssueWrites.has(key) || (intents[issueId] && !allowRetryAfterVerification)) {
+        throw Object.assign(new Error('outcomeUnknown'), { code: 'outcomeUnknown' });
+      }
+      await this.assertProfileContext(config, profileId);
+      await this.profileState.write(profileId, 'issueWriteIntents', { ...intents, [issueId]: true });
+      this.activeIssueWrites.add(key);
+    });
+    return key;
+  }
+
+  async clearIssueWrite(config, profileId, issueId) {
+    await this.withProfileMutation(profileId, async () => {
+      await this.assertProfileContext(config, profileId);
+      const intents = await this.profileState.read(profileId, 'issueWriteIntents', {});
+      const remaining = { ...intents };
+      delete remaining[issueId];
+      await this.assertProfileContext(config, profileId);
+      await this.profileState.write(profileId, 'issueWriteIntents', remaining);
+    });
+  }
+
+  async applyIssueChanges(issueId, changes, profileId, notificationId, { allowRetryAfterVerification = false } = {}) {
+    let intentKey;
+    let config;
+    let profile;
+    let api;
+    let committed = false;
     try {
-      await this.assertNotificationOwnership(notificationId, profileId);
-      const api = await this.createApiClient();
-      await actionCallback(api);
+      config = this.profileState ? await this.captureConfigContext() : undefined;
+      profile = await this.assertNotificationOwnership(notificationId, profileId, config, issueId);
+      api = await this.createApiClient(config);
+      if (profile) {
+        api.beforeRequest = () => this.assertProfileContext(config, profile.profileId);
+        intentKey = await this.reserveIssueWrite(config, profile.profileId, Number(issueId), allowRetryAfterVerification);
+      }
+      let uncertain = false;
+      try {
+        await api.applyIssueChanges(issueId, changes);
+        committed = true;
+      } catch (error) {
+        uncertain = error.code === 'outcomeUnknown';
+        throw error;
+      } finally {
+        if (intentKey && !uncertain) {
+          try {
+            await this.clearIssueWrite(config, profile.profileId, Number(issueId));
+          } catch (error) {
+            console.warn('Failed to clear Redmine write intent:', error);
+          }
+        }
+      }
 
-      const context = await api.getIssueActionContext(issueId);
-      const notification = await this.syncUpdatedIssue(context.issue);
+      const context = await api.getIssueActionContext(issueId, { includeJournals: true });
+      const notification = await this.syncUpdatedIssue(context.issue, { config, profile, changes, notificationId });
 
-      return {
-        success: true,
-        notification,
-        context: this.formatIssueActionContext(context)
-      };
+      return { success: true, status: 'committed', notification, context: this.formatIssueActionContext(context) };
     } catch (error) {
+      if (committed) {
+        return { success: true, status: 'committedNeedsRefresh', requiresRefetch: true };
+      }
       return {
         success: false,
         error: this.resolveIssueActionError(error),
         status: error.code === 'outcomeUnknown' ? 'outcomeUnknown' : 'failure',
         requiresRefetch: error.code === 'outcomeUnknown'
       };
+    } finally {
+      if (intentKey) this.activeIssueWrites.delete(intentKey);
     }
-  }
-
-  async applyIssueChanges(issueId, changes, profileId, notificationId) {
-    return this.executeIssueAction(issueId, profileId, notificationId, api => api.applyIssueChanges(issueId, changes));
   }
 
   createSyncResult(status, details = {}) {
@@ -2018,26 +2226,35 @@ class NotificationManager {
 
   requestSync(trigger = 'unknown', { force = false } = {}) {
     if (this.checkPromise) return this.checkPromise;
-    const startedAt = new Date().toISOString();
-    this.checkPromise = (async () => {
-      if (force && this.activeProfile && this.profileState) {
-        await this.profileState.write(this.activeProfile.profileId, 'seenIds', []);
-      }
-      return this.checkNotifications({ trigger, startedAt });
-    })().finally(() => {
+    this.checkPromise = this.checkNotifications({ trigger, force }).finally(() => {
       this.checkPromise = null;
     });
     return this.checkPromise;
   }
 
-  async scheduleRetry(error) {
+  matchesRetryContext(metadata, context, profileId) {
+    if (!metadata) return false;
+    if (metadata.serverScope) {
+      return metadata.serverScope === context.serverScope && metadata.bindingId === (context.bindingId ?? null);
+    }
+    // Honor a pending retry written by the previous version for the same profile.
+    return Boolean(profileId) && metadata.profileId === profileId;
+  }
+
+  async scheduleRetry(error, context, profileId) {
+    this.assertConfigContext(context);
     const retryCount = Math.min(Number(error.retryCount) || 1, MAX_REQUEST_RETRIES);
-    const retryAfterSeconds = Math.min(Number(error.retryAfterSeconds) || 60, 300);
-    if (retryCount > MAX_REQUEST_RETRIES) throw new Error('rateLimitRetryExceeded');
-    const nextAttemptAt = Date.now() + retryAfterSeconds * 1000;
-    const metadata = { retryCount, nextAttemptAt, profileId: this.activeProfile?.profileId || null };
+    const retryAfterSeconds = Math.min(Math.max(Number(error.retryAfterSeconds) || 60, 0), 300);
+    const metadata = {
+      retryCount,
+      nextAttemptAt: Date.now() + retryAfterSeconds * 1000,
+      profileId,
+      serverScope: context.serverScope,
+      bindingId: context.bindingId ?? null
+    };
     await chrome.storage.local.set({ [RETRY_METADATA_KEY]: metadata });
-    chrome.alarms.create(RETRY_ALARM_NAME, { when: nextAttemptAt });
+    this.assertConfigContext(context);
+    await chrome.alarms.create(RETRY_ALARM_NAME, { when: metadata.nextAttemptAt });
     return metadata;
   }
 
@@ -2046,385 +2263,370 @@ class NotificationManager {
     await new Promise(resolve => chrome.alarms.clear(RETRY_ALARM_NAME, () => resolve()));
   }
 
-  async checkNotifications({ trigger = 'direct', startedAt = new Date().toISOString() } = {}) {
-    await this.ensureSettingsLoaded();
+  async hasCachedSyncHistory(context, profileId) {
+    if (this.profileState && !profileId) return false;
+    if (context) await this.assertProfileContext(context, profileId);
+    const history = await this.loadNotificationHistory(profileId);
+    if (context) await this.assertProfileContext(context, profileId);
+    return history.length > 0;
+  }
 
-    if (!this.settings.redmineUrl || !this.settings.apiKey) {
-      console.log('Redmine settings not configured');
-      return this.createSyncResult('failure', { trigger, startedAt, errorCode: 'missingRequiredSettings' });
-    }
-
-    console.log('Checking notifications...', {
-      url: this.settings.redmineUrl ? '[CONFIGURED]' : '[NOT_CONFIGURED]',
-      interval: this.settings.checkInterval,
-      enabled: this.settings.enableNotifications
-    });
-
+  async checkNotifications({ trigger = 'direct', force = false, startedAt = new Date().toISOString() } = {}) {
+    let context;
+    let profileId = null;
     try {
-      // Performance monitoring
-      const startTime = performance.now();
-      await this.ensureConfiguredHostAccess();
-      
-      const api = new RedmineAPI(this.settings.redmineUrl, this.settings.apiKey);
-      await this.resolveActiveProfile(api);
-      const retryState = await chrome.storage.local.get([RETRY_METADATA_KEY]);
-      const retryMetadata = retryState?.[RETRY_METADATA_KEY];
-      if (retryMetadata && retryMetadata.profileId === (this.activeProfile?.profileId || null)) {
-        api.defaultRetryCount = Math.min(Number(retryMetadata.retryCount) || 0, MAX_REQUEST_RETRIES);
-      }
-      
-      // Load last sync time from storage
-      const cursor = this.profileState
-        ? await this.profileState.read(this.activeProfile.profileId, 'cursor', null)
-        : (await chrome.storage.local.get(['lastSyncTime'])).lastSyncTime;
-      const cursorState = cursor && typeof cursor === 'object'
-        ? cursor
-        : { watermark: cursor || null, eventIds: [], reconciliationQueue: [], lastFullReconciliationAt: null };
-      if (cursorState.watermark) api.lastSyncTime = new Date(cursorState.watermark);
-      
-      const response = await api.getIssuesLossless({
-        onlyMyProjects: this.settings.onlyMyProjects,
-        includeWatchedIssues: this.settings.includeWatchedIssues,
-        cursor: cursorState.watermark
-      });
-      
-      // Update last sync time
-      const currentSyncTime = new Date();
-      api.lastSyncTime = currentSyncTime;
-      
-      const apiDuration = performance.now() - startTime;
-      if (apiDuration > 5000) {
-        console.warn(`Slow API response: ${apiDuration.toFixed(2)}ms`);
-      }
-      
-      console.log('API response:', { 
-        issueCount: response.issues?.length || 0, 
-        totalCount: response.total_count,
-        limit: response.limit,
-        incrementalSync: api.lastSyncTime ? 'enabled' : 'disabled',
-        duration: `${apiDuration.toFixed(2)}ms`
-      });
-      console.log('Only my projects filter:', this.settings.onlyMyProjects);
-      console.log('Include watched issues:', this.settings.includeWatchedIssues);
-      
-      const issues = response.issues || [];
-      const newNotifications = [];
-      const updatedNotifications = [];
-
-      // Get previous issue states for comparison
-      const previousIssueStates = this.profileState
-        ? await this.profileState.read(this.activeProfile.profileId, 'issueStates', {})
-        : this.normalizeStorageResult(await chrome.storage.local.get(['issueStates'])).issueStates || {};
-      const existingHistory = await this.loadNotificationHistory();
-      const existingHistoryById = new Map(existingHistory.map(record => [record.id, record]));
-      this.notifications = new Map(existingHistory.map(record => [record.id, record]));
-
-      console.log('Previous issue states count:', Object.keys(previousIssueStates).length);
-      console.log('Current issues count:', issues.length);
-
-      const currentIssueIds = new Set(issues.map(issue => String(issue.id)));
-      const trackedIds = Object.keys(previousIssueStates);
-      const dueForFullReconciliation = Boolean(cursorState.watermark) && (
-        !cursorState.lastFullReconciliationAt
-        || Date.now() - new Date(cursorState.lastFullReconciliationAt).getTime() >= FULL_RECONCILIATION_INTERVAL_MS
-      );
-      const missingIds = Array.from(new Set([
-        ...(Array.isArray(cursorState.reconciliationQueue) ? cursorState.reconciliationQueue : []),
-        ...trackedIds.filter(issueId => dueForFullReconciliation || !currentIssueIds.has(String(issueId)))
-      ]));
-      const reconciliationResults = missingIds.length ? await api.reconcileIssueIds(missingIds) : [];
-      reconciliationResults.forEach(result => {
-        if (result.unavailable) {
-          const previous = previousIssueStates[result.id] || {};
-          previousIssueStates[result.id] = {
-            ...previous,
-            unavailable: true,
-            unavailableCode: result.errorCode,
-            unavailableAt: previous.unavailableAt || Date.now()
-          };
-        } else {
-          const eventKey = `${result.id}:${new Date(result.updated_on).toISOString()}`;
-          if (!issues.some(issue => `${issue.id}:${new Date(issue.updated_on).toISOString()}` === eventKey)) issues.push(result);
+      context = await this.captureConfigContext();
+      const settings = context.settings;
+      const restoredProfile = this.activeProfile || await this.restoreActiveProfile(context);
+      profileId = restoredProfile?.profileId || null;
+      this.assertConfigContext(context);
+      const storedRetry = this.normalizeStorageResult(await chrome.storage.local.get([RETRY_METADATA_KEY]))[RETRY_METADATA_KEY];
+      const retry = this.matchesRetryContext(storedRetry, context, profileId) ? storedRetry : null;
+      if (retry?.nextAttemptAt > Date.now()) {
+        if (trigger === 'retryAlarm') {
+          await chrome.alarms.create(RETRY_ALARM_NAME, { when: retry.nextAttemptAt });
         }
-      });
-
-      // Create a copy of readNotifications to avoid modifying the original during iteration
-      const readNotificationsCopy = [...this.settings.readNotifications];
-      const updatedReadNotifications = [...this.settings.readNotifications];
-      
-      for (const issue of issues) {
-        const currentUpdateTime = new Date(issue.updated_on).getTime();
-        const previousState = previousIssueStates[issue.id];
-        const currentState = this.buildIssueSnapshot(issue);
-        const changeSummary = this.buildIssueChangeSummary(previousState, currentState);
-        const bundlingTarget = this.findBundlingTarget(issue.id, currentUpdateTime);
-        const notificationId = bundlingTarget?.id || this.createNotificationRecordId(issue, currentUpdateTime);
-        const existingRecord = bundlingTarget
-          || existingHistoryById.get(notificationId)
-          || this.notifications.get(notificationId)
-          || {};
-        const isRead = readNotificationsCopy.includes(notificationId) || existingRecord.read === true;
-
-        // Check if this is a new issue or an updated issue
-        if (!previousState) {
-          // New issue
-          console.log(`New issue detected: ${issue.id}`);
-          const candidate = this.evaluateNotificationCandidate(issue, previousState, currentState);
-
-          if (candidate.retain) {
-            const notification = this.buildNotificationFromIssue(issue, {
-              ...existingRecord,
-              id: notificationId,
-              read: isRead,
-              isUpdated: false,
-              bundleCount: Number.isSafeInteger(existingRecord.bundleCount) && existingRecord.bundleCount > 0
-                ? existingRecord.bundleCount
-                : 1,
-              sourceType: issue.sourceType || existingRecord.sourceType || 'unknown',
-              changeSummary: [],
-              lastSeenState: currentState
-            });
-            this.notifications.set(notificationId, notification);
-
-            const hasSeenBefore = await this.hasSeenNotification(notificationId);
-            if (!isRead && !hasSeenBefore && candidate.deliver) {
-              newNotifications.push(notification);
-            }
-          }
-        } else {
-          // Existing issue - check for updates
-          const previousUpdateTime = previousState.updatedOn;
-          if (currentUpdateTime > previousUpdateTime) {
-            // Issue has been updated
-            console.log(`Updated issue detected: ${issue.id}`, {
-              previous: new Date(previousUpdateTime),
-              current: new Date(currentUpdateTime)
-            });
-            const candidate = this.evaluateNotificationCandidate(issue, previousState, currentState);
-
-            if (candidate.retain) {
-              const isBundledUpdate = bundlingTarget?.id === notificationId;
-              const notification = this.buildNotificationFromIssue(issue, {
-                ...existingRecord,
-                id: notificationId,
-                read: isRead,
-                isUpdated: true,
-                bundleCount: isBundledUpdate
-                  ? Math.max(existingRecord.bundleCount || 1, 1) + 1
-                  : 1,
-                sourceType: issue.sourceType || existingRecord.sourceType || 'unknown',
-                changeSummary: isBundledUpdate
-                  ? this.mergeChangeSummary(existingRecord.changeSummary, changeSummary)
-                  : changeSummary,
-                lastSeenState: currentState
-              });
-
-              // If the issue was previously read but now updated, show notification again
-              if (isRead) {
-                // Remove from read notifications to make it appear as unread
-                const readIndex = updatedReadNotifications.indexOf(notificationId);
-                if (readIndex > -1) {
-                  updatedReadNotifications.splice(readIndex, 1);
-                  notification.read = false;
-                }
-              }
-
-              this.notifications.set(notificationId, notification);
-
-              if (candidate.deliver) {
-                updatedNotifications.push(notification);
-              }
-            }
-          }
-        }
-
-        // Update the issue state in storage
-        previousIssueStates[issue.id] = currentState;
-      }
-      
-      // Update read notifications in storage only once after processing all issues
-      if (updatedReadNotifications.length !== this.settings.readNotifications.length) {
-        this.settings.readNotifications = updatedReadNotifications;
-        if (this.profileState) await this.profileState.write(this.activeProfile.profileId, 'readIds', updatedReadNotifications);
-        else await chrome.storage.sync.set({ readNotifications: updatedReadNotifications });
-      }
-
-      const retainedIssueStates = Object.fromEntries(Object.entries(previousIssueStates)
-        .sort(([, left], [, right]) => Number(right.updatedOn || 0) - Number(left.updatedOn || 0))
-        .slice(0, MAX_ISSUE_STATES));
-      if (this.profileState) await this.profileState.write(this.activeProfile.profileId, 'issueStates', retainedIssueStates);
-      else await chrome.storage.local.set({ issueStates: retainedIssueStates });
-
-      await this.mergeNotificationHistory(
-        Array.from(this.notifications.values()),
-        { readNotificationIds: updatedReadNotifications }
-      );
-
-      console.log('New notifications:', newNotifications.length);
-      console.log('Updated notifications:', updatedNotifications.length);
-
-      // Update badge
-      const unreadCount = Array.from(this.notifications.values()).filter(n => !n.read).length;
-      this.updateBadge(unreadCount);
-
-      // Store seen notifications
-      const seenNotifications = Array.from(this.notifications.keys());
-      if (this.profileState) await this.profileState.write(this.activeProfile.profileId, 'seenIds', seenNotifications);
-      else await chrome.storage.local.set({ seenNotifications });
-
-      const processedReconciliationIds = new Set(reconciliationResults.map(issue => String(issue.id)));
-      const nextCursor = {
-        version: 1,
-        watermark: currentSyncTime.toISOString(),
-        eventIds: issues.filter(issue => issue.updated_on).map(issue =>
-          `${this.activeProfile?.profileId || 'legacy'}:${issue.id}:${new Date(issue.updated_on).toISOString()}`).slice(-5000),
-        reconciliationQueue: missingIds.filter(id => !processedReconciliationIds.has(String(id))),
-        lastFullReconciliationAt: dueForFullReconciliation
-          ? currentSyncTime.toISOString()
-          : cursorState.lastFullReconciliationAt
-      };
-      const successfulAt = Date.now();
-      if (this.profileState) await this.profileState.write(this.activeProfile.profileId, 'syncHealth', {
-        version: 1, lastSuccessAt: successfulAt, lastErrorCode: null, lastErrorAt: null,
-        stale: false, retry: null
-      });
-      else await chrome.storage.local.set({ lastError: null, lastErrorCode: null, lastErrorTime: null, lastSuccessAt: successfulAt });
-      // Commit watermark last; any earlier storage failure preserves the previous cursor.
-      if (this.profileState) await this.profileState.write(this.activeProfile.profileId, 'cursor', nextCursor);
-      else await chrome.storage.local.set({ lastSyncTime: nextCursor.watermark });
-
-      if (newNotifications.length > 0 && this.settings.enableNotifications) await this.showDesktopNotification(newNotifications, 'new');
-      if (updatedNotifications.length > 0 && this.settings.enableNotifications) await this.showDesktopNotification(updatedNotifications, 'updated');
-
-      console.log('Notification check completed. Unread count:', unreadCount);
-      await this.clearRetryMetadata();
-      return this.createSyncResult('success', {
-        trigger, startedAt, lastSuccessAt: new Date().toISOString()
-      });
-
-    } catch (error) {
-      console.error('Failed to check notifications:', error);
-      
-      // Handle specific error types
-      let errorMessage = this.resolveErrorMessage(error.message);
-      let errorCode = null;
-      let shouldRetry = true;
-      if (error.message === 'rateLimitRetryScheduled') {
-        const retry = await this.scheduleRetry(error);
         return this.createSyncResult('retryScheduled', {
-          trigger, startedAt, stale: (await this.loadNotificationHistory()).length > 0,
+          trigger, startedAt, stale: await this.hasCachedSyncHistory(context, profileId),
           errorCode: 'rateLimited', retry
         });
       }
-      
-      if (error.message.includes('422')) {
+
+      const api = await this.createApiClient(context);
+      api.beforeRequest = () => this.assertConfigContext(context);
+      if (retry) {
+        api.defaultRetryCount = Math.min(Number(retry.retryCount) || 0, MAX_REQUEST_RETRIES);
+      }
+      const profile = await this.resolveActiveProfile(api, context);
+      profileId = profile?.profileId || null;
+      await this.assertProfileContext(context, profileId);
+
+      const cursor = this.profileState
+        ? await this.profileState.read(profileId, 'cursor', null)
+        : (await chrome.storage.local.get(['lastSyncTime'])).lastSyncTime;
+      const cursorState = cursor && typeof cursor === 'object'
+        ? cursor
+        : { watermark: cursor || null, reconciliationQueue: [], lastFullReconciliationAt: null };
+      const scope = `${Boolean(settings.onlyMyProjects)}:${Boolean(settings.includeWatchedIssues)}`;
+      const priorFullScanAt = Date.parse(cursorState.lastFullReconciliationAt);
+      const needsFullScan = !Number.isFinite(priorFullScanAt) || cursorState.scope !== scope
+        || Date.now() - priorFullScanAt >= FULL_RECONCILIATION_INTERVAL_MS;
+      const response = await api.getIssuesLossless({
+        onlyMyProjects: settings.onlyMyProjects,
+        includeWatchedIssues: settings.includeWatchedIssues,
+        cursor: needsFullScan ? null : cursorState.watermark
+      });
+      await this.assertProfileContext(context, profileId);
+      const scannedIssues = response.issues || [];
+      const fullScan = response.fullScan ?? needsFullScan;
+      const currentIds = new Set(scannedIssues.map(issue => String(issue.id)));
+      const previouslyPending = Array.isArray(cursorState.reconciliationQueue) ? cursorState.reconciliationQueue : [];
+      let trackedIds = [];
+      if (fullScan) {
+        const tracked = this.profileState
+          ? await this.profileState.read(profileId, 'issueStates', {})
+          : this.normalizeStorageResult(await chrome.storage.local.get(['issueStates'])).issueStates || {};
+        trackedIds = Object.keys(tracked);
+      }
+      // An issue absent from a recent-updates page is expected. Only a complete
+      // membership scan can enqueue previously tracked issues as missing.
+      const missingIds = Array.from(new Set([
+        ...previouslyPending, ...trackedIds
+      ].map(String))).filter(id => !currentIds.has(id));
+      const reconciliation = missingIds.length ? await api.reconcileIssueIds(missingIds) : [];
+      const byEvent = new Map(scannedIssues.map(issue => [`${issue.id}:${Date.parse(issue.updated_on)}`, issue]));
+      const unavailable = [];
+      const processedReconciliationIds = new Set();
+      for (const issue of reconciliation) {
+        processedReconciliationIds.add(String(issue.id));
+        if (issue.unavailable) {
+          unavailable.push(issue);
+        } else {
+          const key = `${issue.id}:${Date.parse(issue.updated_on)}`;
+          if (!byEvent.has(key)) byEvent.set(key, issue);
+        }
+      }
+      const issues = Array.from(byEvent.values())
+        .sort((a, b) => Date.parse(a.updated_on) - Date.parse(b.updated_on) || a.id - b.id);
+
+      const successfulAt = Date.now();
+      const nextCursor = {
+        version: 1,
+        scope,
+        watermark: response.scanStartedAt ?? cursorState.watermark ?? null,
+        reconciliationQueue: missingIds.filter(id => !processedReconciliationIds.has(id)),
+        lastFullReconciliationAt: fullScan ? new Date(successfulAt).toISOString() : cursorState.lastFullReconciliationAt
+      };
+      const { newNotifications, updatedNotifications } = await this.withProfileMutation(profileId, async () => {
+        await this.assertProfileContext(context, profileId);
+        const issueStates = this.profileState
+          ? await this.profileState.read(profileId, 'issueStates', {})
+          : this.normalizeStorageResult(await chrome.storage.local.get(['issueStates'])).issueStates || {};
+        const storedSeen = this.profileState
+          ? await this.profileState.read(profileId, 'seenIds', [])
+          : this.normalizeStorageResult(await chrome.storage.local.get(['seenNotifications'])).seenNotifications || [];
+        const readIds = new Set(this.profileState ? await this.loadProfileReadIds(profileId) : this.settings.readNotifications);
+        const seenIds = new Set(force ? [] : storedSeen);
+        const history = new Map();
+        const historyByIssue = new Map();
+        for (const record of await this.loadNotificationHistory(profileId)) {
+          history.set(record.id, record);
+          const issueHistory = historyByIssue.get(record.issueId) || new Map();
+          issueHistory.set(record.id, record);
+          historyByIssue.set(record.issueId, issueHistory);
+        }
+        const newNotifications = new Map();
+        const updatedNotifications = new Map();
+
+        for (const issue of unavailable) {
+          const previous = issueStates[issue.id];
+          if (previous) {
+            issueStates[issue.id] = {
+              ...previous, unavailable: true, unavailableCode: issue.errorCode,
+              unavailableAt: previous.unavailableAt || successfulAt
+            };
+          }
+        }
+
+        for (const issue of issues) {
+          const currentState = this.buildIssueSnapshot(issue);
+          const previous = issueStates[issue.id];
+          if (previous && currentState.updatedOn <= previous.updatedOn) {
+            if (previous.unavailable && currentState.updatedOn === previous.updatedOn) issueStates[issue.id] = currentState;
+            continue;
+          }
+          issueStates[issue.id] = currentState;
+
+          const candidate = this.evaluateNotificationCandidate(issue, previous, currentState, settings);
+          if (!candidate.retain) continue;
+
+          const issueHistory = historyByIssue.get(issue.id) || new Map();
+          const bundlingTarget = this.findBundlingTarget(issue.id, currentState.updatedOn, issueHistory, settings);
+          const id = bundlingTarget?.id || this.createNotificationRecordId(issue, currentState.updatedOn, settings);
+          const existingRecord = history.get(id);
+          const read = previous ? false : readIds.has(id) || existingRecord?.read === true;
+          if (previous) readIds.delete(id);
+          const changeSummary = this.buildIssueChangeSummary(previous, currentState);
+          const notification = this.buildNotificationFromIssue(issue, {
+            ...existingRecord,
+            id,
+            read,
+            isUpdated: Boolean(previous),
+            bundleCount: bundlingTarget && previous ? (bundlingTarget.bundleCount || 1) + 1 : (existingRecord?.bundleCount || 1),
+            changeSummary: bundlingTarget ? this.mergeChangeSummary(bundlingTarget.changeSummary, changeSummary) : changeSummary,
+            lastSeenState: currentState
+          }, { profileId, settings });
+          history.set(id, notification);
+          issueHistory.set(id, notification);
+          historyByIssue.set(issue.id, issueHistory);
+          if (candidate.deliver && (previous || (!read && !seenIds.has(id)))) {
+            if (previous && !newNotifications.has(id)) updatedNotifications.set(id, notification);
+            else newNotifications.set(id, notification);
+          }
+        }
+
+        const retainedHistory = this.applyNotificationHistoryRetention(Array.from(history.values()));
+        const retainedIssueStates = Object.fromEntries(Object.entries(issueStates)
+          .sort(([, left], [, right]) => Number(right.updatedOn || 0) - Number(left.updatedOn || 0))
+          .slice(0, MAX_ISSUE_STATES));
+        const serializedHistory = retainedHistory.map(record => this.serializeNotificationHistoryRecord(record));
+        const nextReadIds = Array.from(readIds);
+        const retainedSeenIds = retainedHistory.map(record => record.id);
+        await this.assertProfileContext(context, profileId);
+        if (this.profileState) {
+          await this.profileState.writeBatch(profileId, {
+            history: serializedHistory,
+            issueStates: retainedIssueStates,
+            readIds: nextReadIds,
+            seenIds: retainedSeenIds,
+            syncHealth: {
+              version: 1, lastSuccessAt: successfulAt, lastErrorCode: null, lastErrorAt: null,
+              stale: false, retry: null
+            },
+            cursor: nextCursor
+          });
+        } else {
+          await chrome.storage.local.set({
+            [this.notificationHistoryStorageKey]: serializedHistory,
+            issueStates: retainedIssueStates,
+            seenNotifications: retainedSeenIds,
+            lastSyncTime: nextCursor.watermark,
+            lastError: null, lastErrorCode: null, lastErrorTime: null, lastSuccessAt: successfulAt
+          });
+          if (nextReadIds.length !== this.settings.readNotifications.length) {
+            await chrome.storage.sync.set({ readNotifications: nextReadIds });
+          }
+          this.settings.readNotifications = nextReadIds;
+        }
+        await this.assertProfileContext(context, profileId);
+        this.notifications = new Map(retainedHistory.map(record => [record.id, record]));
+        this.updateBadgeFromHistory(retainedHistory);
+        chrome.action.setTitle({ title: this.translate('extName') });
+        return { newNotifications: Array.from(newNotifications.values()), updatedNotifications: Array.from(updatedNotifications.values()) };
+      });
+
+      // History and cursor are already committed. An OS delivery error cannot
+      // turn a successful data synchronization into a failed one.
+      try {
+        this.assertConfigContext(context);
+        await this.clearRetryMetadata();
+        if (settings.enableNotifications) {
+          const deliveryContext = this.profileState ? { context, profileId } : undefined;
+          if (newNotifications.length > 0) {
+            if (deliveryContext) await this.showDesktopNotification(newNotifications, 'new', deliveryContext);
+            else await this.showDesktopNotification(newNotifications, 'new');
+          }
+          if (updatedNotifications.length > 0) {
+            if (deliveryContext) await this.showDesktopNotification(updatedNotifications, 'updated', deliveryContext);
+            else await this.showDesktopNotification(updatedNotifications, 'updated');
+          }
+        }
+      } catch (error) {
+        console.error('Post-sync notification delivery or cleanup failed:', error);
+      }
+      return this.createSyncResult('success', {
+        trigger, startedAt, lastSuccessAt: new Date(successfulAt).toISOString()
+      });
+    } catch (error) {
+      if (context) {
+        try {
+          this.assertConfigContext(context);
+        } catch (obsolete) {
+          return this.createSyncResult('failure', { trigger, startedAt, errorCode: obsolete.code || 'profileMismatch' });
+        }
+      }
+      if (error.message === 'missingRequiredSettings' || error.message === 'profileMismatch') {
+        return this.createSyncResult('failure', { trigger, startedAt, errorCode: error.code || error.message });
+      }
+
+      console.error('Failed to check notifications:', error);
+      let errorMessage = this.resolveErrorMessage(error.message);
+      let errorCode = null;
+      let shouldRetry = true;
+
+      if (error.message === 'rateLimitRetryScheduled') {
+        try {
+          const retry = await this.scheduleRetry(error, context, profileId);
+          let stale = false;
+          try {
+            stale = await this.hasCachedSyncHistory(context, profileId);
+          } catch (readError) {
+            if (readError.code === 'profileMismatch') throw readError;
+            console.error('Failed to read cached notifications:', readError);
+          }
+          return this.createSyncResult('retryScheduled', {
+            trigger, startedAt, stale, errorCode: 'rateLimited', retry
+          });
+        } catch (retryError) {
+          return this.createSyncResult('failure', {
+            trigger, startedAt, errorCode: retryError.code || 'syncFailed'
+          });
+        }
+      }
+      if (error.status === 422 || error.message.includes('422')) {
         errorMessage = 'Invalid API parameters - check your Redmine configuration';
-        shouldRetry = false; // Don't retry 422 errors immediately
-        
-      } else if (error.message.includes('401')) {
+        shouldRetry = false;
+      } else if (error.status === 401 || error.message.includes('401')) {
         errorMessage = 'Authentication failed - please check your API key';
         shouldRetry = false;
-        
-      } else if (error.message.includes('403')) {
+      } else if (error.status === 403 || error.message.includes('403')) {
         errorMessage = 'Access forbidden - insufficient permissions';
         shouldRetry = false;
-        
-      } else if (error.message.includes('404')) {
+      } else if (error.status === 404 || error.message.includes('404')) {
         errorMessage = 'Resource not found - please check your Redmine URL';
         shouldRetry = false;
-        
       } else if (error.message.includes('connectionTimeout')) {
         errorMessage = 'Connection timeout - Redmine server may be slow';
       } else if (error.message === 'rateLimitRetryExceeded') {
         errorMessage = 'Rate limit retry limit reached';
         errorCode = 'rateLimitRetryExceeded';
         shouldRetry = false;
-        
       } else if (error.name === 'TypeError' && error.message.includes('fetch')) {
         errorMessage = 'Network error - check your internet connection';
       } else if (error.message === 'hostPermissionRequired') {
         errorMessage = this.translate('hostPermissionRequired');
         shouldRetry = false;
         errorCode = 'hostPermissionRequired';
-        await this.syncHostPermissionRecoveryState({ notify: true });
       }
-      
-      // Store error information for debugging
-      if (this.activeProfile && this.profileState) {
-        const previousHealth = await this.profileState.read(this.activeProfile.profileId, 'syncHealth', {});
-        await this.profileState.write(this.activeProfile.profileId, 'syncHealth', {
-          version: 1,
-          lastSuccessAt: previousHealth.lastSuccessAt || null,
-          lastErrorCode: errorCode || 'syncFailed',
-          lastErrorAt: Date.now(),
-          shouldRetry,
-          stale: true,
-          retry: null
-        });
-      } else {
-        await chrome.storage.local.set({ lastError: errorMessage, lastErrorCode: errorCode, lastErrorTime: Date.now(), shouldRetry });
+
+      let stale = false;
+      try {
+        if (this.profileState && profileId) {
+          await this.withProfileMutation(profileId, async () => {
+            await this.assertProfileContext(context, profileId);
+            const previousHealth = await this.profileState.read(profileId, 'syncHealth', {});
+            await this.profileState.write(profileId, 'syncHealth', {
+              version: 1, lastSuccessAt: previousHealth.lastSuccessAt || null,
+              lastErrorCode: errorCode || 'syncFailed', lastErrorAt: Date.now(),
+              shouldRetry, stale: true, retry: null
+            });
+          });
+        } else if (!this.profileState) {
+          await chrome.storage.local.set({
+            lastError: errorMessage, lastErrorCode: errorCode, lastErrorTime: Date.now(), shouldRetry
+          });
+        }
+        stale = await this.hasCachedSyncHistory(context, profileId);
+        if (!shouldRetry) await this.clearRetryMetadata();
+        if (context) this.assertConfigContext(context);
+        if (errorCode === 'hostPermissionRequired') await this.syncHostPermissionRecoveryState({ notify: true });
+        chrome.action.setBadgeText({ text: '!' });
+        chrome.action.setBadgeBackgroundColor({ color: '#ff4444' });
+        chrome.action.setTitle({ title: `Error: ${errorMessage}` });
+      } catch (recordError) {
+        if (recordError.code === 'profileMismatch') {
+          return this.createSyncResult('failure', { trigger, startedAt, errorCode: recordError.code });
+        }
+        console.error('Failed to record synchronization error:', recordError);
       }
-      
-      // Update badge to show error state
-      chrome.action.setBadgeText({ text: '!' });
-      chrome.action.setBadgeBackgroundColor({ color: '#ff4444' });
-      chrome.action.setTitle({ title: `Error: ${errorMessage}` });
-      
-      console.log(`Error handling completed. Should retry: ${shouldRetry}`);
-      if (!shouldRetry) await this.clearRetryMetadata();
-      const stale = (await this.loadNotificationHistory()).length > 0;
+
       return this.createSyncResult(stale ? 'stale' : 'failure', {
         trigger, startedAt, stale, errorCode: error.code || errorCode || 'syncFailed'
       });
     }
   }
 
-  async hasSeenNotification(notificationId) {
-    if (this.activeProfile && this.profileState) {
-      const seen = await this.profileState.read(this.activeProfile.profileId, 'seenIds', []);
-      return seen.includes(notificationId);
-    }
-    const result = this.normalizeStorageResult(
-      await chrome.storage.local.get(['seenNotifications'])
-    );
-    const seenNotifications = result.seenNotifications || [];
-    return seenNotifications.includes(notificationId);
-  }
-
-  async loadDesktopMappings() {
-    if (!this.activeProfile || !this.profileState) return [];
-    const mappings = await this.profileState.read(this.activeProfile.profileId, 'desktopMappings', []);
+  async loadDesktopMappings(profileId, { includeExpired = false } = {}) {
+    if (!profileId || !this.profileState) return [];
+    const mappings = await this.profileState.read(profileId, 'desktopMappings', []);
     const now = Date.now();
-    const retained = (Array.isArray(mappings) ? mappings : [])
-      .filter(mapping => mapping?.expiresAt > now && mapping.profileId === this.activeProfile.profileId)
+    return (Array.isArray(mappings) ? mappings : [])
+      .filter(mapping => mapping?.profileId === profileId && (includeExpired || mapping.expiresAt > now))
       .slice(-MAX_DESKTOP_MAPPINGS);
-    if (retained.length !== mappings.length) await this.profileState.write(this.activeProfile.profileId, 'desktopMappings', retained);
-    return retained;
   }
 
-  async createDesktopMapping(notification, mappingType) {
-    if (!this.activeProfile || !this.profileState) return null;
-    const mappings = await this.loadDesktopMappings();
+  async createDesktopMapping(notification, mappingType, profileId = this.activeProfile?.profileId) {
+    if (!profileId || !this.profileState) return null;
+    const mappings = await this.loadDesktopMappings(profileId);
     const token = this.profileState.createBindingId().replace(/-/g, '');
     const desktopId = `${mappingType === 'single' ? 'issue' : 'batch'}:${token}`;
     const mapping = {
       desktopId,
-      profileId: this.activeProfile.profileId,
+      profileId,
       recordId: mappingType === 'single' ? notification.id : null,
       issueUrl: mappingType === 'single' ? notification.url : null,
       type: mappingType,
       createdAt: Date.now(),
       expiresAt: Date.now() + DESKTOP_MAPPING_TTL_MS
     };
-    await this.profileState.write(this.activeProfile.profileId, 'desktopMappings', [...mappings, mapping].slice(-MAX_DESKTOP_MAPPINGS));
+    await this.profileState.write(profileId, 'desktopMappings', [...mappings, mapping].slice(-MAX_DESKTOP_MAPPINGS));
     return mapping;
   }
 
-  async removeDesktopMapping(desktopId, profileId = this.activeProfile?.profileId) {
-    if (!this.activeProfile || !this.profileState || profileId !== this.activeProfile.profileId) return false;
-    const mappings = await this.loadDesktopMappings();
-    await this.profileState.write(profileId, 'desktopMappings', mappings.filter(mapping => mapping.desktopId !== desktopId));
-    return true;
+  async removeDesktopMapping(desktopId) {
+    if (!this.profileState || !/^(issue|batch):/.test(desktopId)) return false;
+    const context = await this.captureConfigContext();
+    const profile = await this.restoreActiveProfile(context);
+    if (!profile) return false;
+    const { profileId } = profile;
+    return this.withProfileMutation(profileId, async () => {
+      const mappings = await this.loadDesktopMappings(profileId, { includeExpired: true });
+      const nextMappings = mappings.filter(mapping => mapping.desktopId !== desktopId && mapping.expiresAt > Date.now());
+      if (nextMappings.length === mappings.length) return false;
+      await this.assertProfileContext(context, profileId);
+      await this.profileState.write(profileId, 'desktopMappings', nextMappings);
+      return true;
+    });
   }
 
   async createDesktopSystemNotification(mapping, notificationOptions) {
@@ -2442,45 +2644,42 @@ class NotificationManager {
       console.log('Notification created successfully:', desktopId);
       return true;
     } catch (error) {
-      if (mapping) await this.removeDesktopMapping(mapping.desktopId, mapping.profileId);
       console.error('Failed to create notification:', error);
       return false;
     }
   }
 
-  async resolveDesktopMapping(desktopId) {
-    if (!this.activeProfile) await this.restoreActiveProfile();
-    if (!this.activeProfile || !this.profileState) return null;
-    const mapping = (await this.loadDesktopMappings()).find(item => item.desktopId === desktopId);
-    if (!mapping || mapping.profileId !== this.activeProfile.profileId || mapping.expiresAt <= Date.now()) return null;
+  async resolveDesktopMapping(desktopId, context, profileId) {
+    if (!profileId || !this.profileState) return null;
+    const mapping = (await this.loadDesktopMappings(profileId)).find(item => item.desktopId === desktopId);
+    if (!mapping || (mapping.type !== 'single' && mapping.type !== 'batch')) return null;
     if (mapping.type === 'single') {
-      const record = (await this.loadNotificationHistory()).find(item => item.id === mapping.recordId);
+      const record = (await this.loadNotificationHistory(profileId)).find(item => item.id === mapping.recordId);
       if (!record || record.profileId !== mapping.profileId || record.url !== mapping.issueUrl) return null;
-      try {
-        const base = new URL(this.settings.redmineUrl);
-        const target = new URL(mapping.issueUrl);
-        const normalizedBasePath = base.pathname.replace(/\/$/, '');
-        if (base.origin !== target.origin || !target.pathname.startsWith(`${normalizedBasePath}/issues/`)) return null;
-      } catch {
-        return null;
-      }
+      if (!Number.isSafeInteger(record.issueId)
+        || !this.profileState.matchesIssueUrl(context.redmineUrl, record.url, record.issueId)) return null;
     }
+    await this.assertProfileContext(context, profileId);
     return mapping;
   }
 
   async handleDesktopClick(desktopId) {
-    const mapping = await this.resolveDesktopMapping(desktopId);
+    const context = await this.captureConfigContext();
+    const profile = await this.restoreActiveProfile(context);
+    const mapping = await this.resolveDesktopMapping(desktopId, context, profile?.profileId);
     if (!mapping) {
-      if (!desktopId.startsWith('issue:')) chrome.action.openPopup();
+      if (!/^(issue|batch):/.test(desktopId)) await chrome.action.openPopup();
       return false;
     }
-    if (mapping.type === 'batch') chrome.action.openPopup();
+    if (mapping.type === 'batch') await chrome.action.openPopup();
     else await chrome.tabs.create({ url: mapping.issueUrl });
     return true;
   }
 
   async handleDesktopButton(desktopId, buttonIndex) {
-    const mapping = await this.resolveDesktopMapping(desktopId);
+    const context = await this.captureConfigContext();
+    const profile = await this.restoreActiveProfile(context);
+    const mapping = await this.resolveDesktopMapping(desktopId, context, profile?.profileId);
     if (!mapping || mapping.type !== 'single') return false;
     if (buttonIndex === 0) {
       await chrome.tabs.create({ url: mapping.issueUrl });
@@ -2488,30 +2687,32 @@ class NotificationManager {
     }
     if (buttonIndex === 1) {
       try {
-        await this.markAsRead(mapping.recordId, mapping.profileId);
-        await new Promise(resolve => chrome.notifications.clear(desktopId, () => resolve()));
-        await this.removeDesktopMapping(desktopId);
-        return true;
-      } catch (_error) {
-        const health = await this.profileState.read(this.activeProfile.profileId, 'syncHealth', {});
-        await this.profileState.write(this.activeProfile.profileId, 'syncHealth', {
-          ...health, lastErrorCode: 'desktopMarkReadFailed', lastErrorAt: Date.now()
+        await this.markAsRead(mapping.recordId, mapping.profileId, { context, desktopId });
+      } catch (error) {
+        if (error.message === 'notificationNotFound') return false;
+        return this.withProfileMutation(mapping.profileId, async () => {
+          await this.assertProfileContext(context, mapping.profileId);
+          const health = await this.profileState.read(mapping.profileId, 'syncHealth', {});
+          await this.profileState.write(mapping.profileId, 'syncHealth', {
+            ...health, lastErrorCode: 'desktopMarkReadFailed', lastErrorAt: Date.now()
+          });
+          return false;
         });
-        return false;
       }
+      await new Promise(resolve => chrome.notifications.clear(desktopId, () => resolve()));
+      return true;
     }
     return false;
   }
 
-  async showDesktopNotification(notifications, type = 'new') {
-    console.log(`Attempting to show ${type} notification for ${notifications.length} items`);
-    
-    if (notifications.length === 1) {
-      const notification = notifications[0];
-      const isUpdate = type === 'updated';
-      const mapping = await this.createDesktopMapping(notification, 'single');
-      
-      const notificationOptions = {
+  async showDesktopNotification(notifications, type = 'new', { context, profileId = this.activeProfile?.profileId } = {}) {
+    if (!notifications.length) return;
+    const isUpdate = type === 'updated';
+    const deliver = async records => {
+      if (!records.length || this.settings.enableNotifications === false) return;
+      const [notification] = records;
+      const single = records.length === 1;
+      const notificationOptions = single ? {
         type: 'basic',
         iconUrl: 'icons/icon48.png',
         title: isUpdate ? this.translate('issueUpdatedTitle') : this.translate('newIssueTitle'),
@@ -2522,26 +2723,34 @@ class NotificationManager {
           { title: this.translate('openIssue') },
           { title: this.translate('markAsRead') }
         ]
-      };
-
-      await this.createDesktopSystemNotification(mapping, notificationOptions);
-    } else {
-      const isUpdate = type === 'updated';
-      const count = notifications.length;
-      const mapping = await this.createDesktopMapping(notifications[0], 'batch');
-      const notificationOptions = {
+      } : {
         type: 'basic',
         iconUrl: 'icons/icon48.png',
         title: isUpdate ? this.translate('issuesUpdatedTitle') : this.translate('newIssuesTitle'),
-        message: this.translate(isUpdate ? 'multipleIssuesUpdatedMessage' : 'multipleNewIssuesMessage', [count]),
+        message: this.translate(isUpdate ? 'multipleIssuesUpdatedMessage' : 'multipleNewIssuesMessage', [records.length]),
         contextMessage: this.translate('clickToViewAll'),
         silent: !this.settings.enableSound
       };
-      
-      // ...已移除除錯用 log...
-      
-      await this.createDesktopSystemNotification(mapping, notificationOptions);
+      const mapping = await this.createDesktopMapping(notification, single ? 'single' : 'batch', profileId);
+      if (mapping) await this.assertProfileContext(context, profileId);
+      if (!await this.createDesktopSystemNotification(mapping, notificationOptions) && mapping) {
+        const mappings = await this.loadDesktopMappings(profileId);
+        await this.assertProfileContext(context, profileId);
+        await this.profileState.write(profileId, 'desktopMappings', mappings.filter(item => item.desktopId !== mapping.desktopId));
+      }
+    };
+    if (!this.profileState) {
+      await deliver(notifications);
+      return;
     }
+    if (!context) context = await this.captureConfigContext();
+    await this.withProfileMutation(profileId, async () => {
+      await this.assertProfileContext(context, profileId);
+      const history = await this.loadNotificationHistory(profileId);
+      const pending = new Map(notifications.map(notification => [notification.id, new Date(notification.updatedOn).getTime()]));
+      const retained = history.filter(record => !record.read && pending.get(record.id) === record.updatedOn.getTime());
+      await deliver(retained);
+    });
   }
 
   updateBadge(count) {
@@ -2550,121 +2759,112 @@ class NotificationManager {
     chrome.action.setBadgeBackgroundColor({ color: '#667eea' });
   }
 
-  async markAsRead(notificationId, profileId) {
-    await this.requireProfile(profileId);
-    const notification = this.notifications.get(notificationId);
-    if (notification && notification.profileId !== this.activeProfile?.profileId) throw new Error('profileMismatch');
-    if (notification) {
-      notification.read = true;
-    }
-
-    const readNotifications = this.profileState
-      ? await this.profileState.read(this.activeProfile.profileId, 'readIds', [])
-      : this.normalizeStorageResult(await chrome.storage.sync.get(['readNotifications'])).readNotifications || [];
-    
-    if (!readNotifications.includes(notificationId)) {
-      readNotifications.push(notificationId);
-      this.trimReadNotifications(readNotifications);
-      if (this.profileState) await this.profileState.write(this.activeProfile.profileId, 'readIds', readNotifications);
-      else await chrome.storage.sync.set({ readNotifications });
-    }
-
-    const history = await this.loadNotificationHistory();
-    const updatedHistory = history.map(record => (
-      record.id === notificationId ? { ...record, read: true } : record
-    ));
-    await this.saveNotificationHistory(updatedHistory);
-
-    // Update badge
-    const unreadCount = updatedHistory.filter(n => !n.read).length;
-    this.updateBadge(unreadCount);
+  updateBadgeFromHistory(history) {
+    const unread = history.filter(record => !record.read).length;
+    this.updateBadge(Math.min(unread, this.settings.maxNotifications ?? this.notificationHistoryLimit));
   }
 
-  async markAllAsRead() {
-    await this.requireProfile();
-    const history = await this.loadNotificationHistory();
-    const unreadNotifications = Array.from(this.notifications.values()).filter(n => !n.read);
-    const readNotifications = this.profileState
-      ? await this.profileState.read(this.activeProfile.profileId, 'readIds', [])
-      : this.normalizeStorageResult(await chrome.storage.sync.get(['readNotifications'])).readNotifications || [];
-
-    for (const notification of unreadNotifications) {
-      notification.read = true;
-      if (!readNotifications.includes(notification.id)) {
-        readNotifications.push(notification.id);
-        this.trimReadNotifications(readNotifications);
-      }
-    }
-
-    const updatedHistory = history.map(record => {
-      if (!readNotifications.includes(record.id)) {
-        readNotifications.push(record.id);
-        this.trimReadNotifications(readNotifications);
-      }
-
-      return { ...record, read: true };
-    });
-
-    if (this.profileState) await this.profileState.write(this.activeProfile.profileId, 'readIds', readNotifications);
-    else await chrome.storage.sync.set({ readNotifications });
-    await this.saveNotificationHistory(updatedHistory);
-    this.updateBadge(0);
+  async loadProfileReadIds(profileId) {
+    if (this.profileState) return this.profileState.read(profileId, 'readIds', []);
+    const result = this.normalizeStorageResult(await chrome.storage.sync.get(['readNotifications']));
+    return result.readNotifications || [];
   }
 
-  async clearNotificationHistory() {
-    await this.requireProfile();
-    this.notifications.clear();
-    if (this.profileState) {
-      await Promise.all([
-        this.profileState.write(this.activeProfile.profileId, 'readIds', []),
-        this.profileState.write(this.activeProfile.profileId, 'history', []),
-        this.profileState.write(this.activeProfile.profileId, 'seenIds', []),
-        this.profileState.write(this.activeProfile.profileId, 'issueStates', {})
+  async markAsRead(notificationId, profileId, { context, desktopId } = {}) {
+    if (typeof notificationId !== 'string' || !notificationId) throw new Error('notificationNotFound');
+    await this.markNotificationsRead(profileId, notificationId, { context, desktopId });
+  }
+
+  async markAllAsRead(profileId) {
+    await this.markNotificationsRead(profileId);
+  }
+
+  async markNotificationsRead(requestedProfileId, notificationId, { context, desktopId } = {}) {
+    if (this.profileState && !context) context = await this.captureConfigContext();
+    const profile = this.profileState ? await this.requireProfile(requestedProfileId, context) : null;
+    const profileId = profile?.profileId;
+    return this.withProfileMutation(profileId, async () => {
+      if (profile) await this.assertProfileContext(context, profileId);
+      const [history, storedReadIds] = await Promise.all([
+        this.loadNotificationHistory(profileId), this.loadProfileReadIds(profileId)
       ]);
-    } else {
-      await chrome.storage.sync.set({ readNotifications: [] });
-      await chrome.storage.local.set({ [this.notificationHistoryStorageKey]: [], seenNotifications: [], issueStates: {} });
-    }
-    this.updateBadge(0);
-
-    chrome.notifications.getAll((notifications) => {
-      Object.keys(notifications).forEach(notificationId => {
-        chrome.notifications.clear(notificationId);
+      if (profile && notificationId && !history.some(record => record.id === notificationId && record.profileId === profileId)) {
+        throw new Error('notificationNotFound');
+      }
+      const readIds = new Set(storedReadIds);
+      if (notificationId) readIds.add(notificationId);
+      const updatedHistory = history.map(record => {
+        if (notificationId && record.id !== notificationId) return record;
+        readIds.add(record.id);
+        return { ...record, read: true };
       });
+      const nextReadIds = Array.from(readIds).slice(-MAX_READ_NOTIFICATIONS);
+      const domains = {
+        history: updatedHistory.map(record => this.serializeNotificationHistoryRecord(record)),
+        readIds: nextReadIds
+      };
+      if (desktopId) {
+        const mappings = await this.loadDesktopMappings(profileId);
+        if (!mappings.some(mapping => mapping.desktopId === desktopId && mapping.recordId === notificationId)) {
+          throw new Error('notificationNotFound');
+        }
+        domains.desktopMappings = mappings.filter(mapping => mapping.desktopId !== desktopId);
+      }
+      if (profile) {
+        await this.assertProfileContext(context, profileId);
+        await this.profileState.writeBatch(profileId, domains);
+        await this.assertProfileContext(context, profileId);
+      } else {
+        await chrome.storage.sync.set({ readNotifications: nextReadIds });
+        await chrome.storage.local.set({ [this.notificationHistoryStorageKey]: domains.history });
+      }
+      this.notifications = new Map(updatedHistory.map(record => [record.id, record]));
+      this.updateBadgeFromHistory(updatedHistory);
     });
   }
 
-  trimReadNotifications(readNotifications) {
-    if (readNotifications.length > MAX_READ_NOTIFICATIONS) {
-      readNotifications.splice(0, readNotifications.length - MAX_READ_NOTIFICATIONS);
-    }
+  async clearNotificationHistory(requestedProfileId) {
+    const context = this.profileState ? await this.captureConfigContext() : null;
+    const profile = this.profileState ? await this.requireProfile(requestedProfileId, context) : null;
+    const profileId = profile?.profileId;
+    return this.withProfileMutation(profileId, async () => {
+      if (profile) {
+        const mappings = await this.loadDesktopMappings(profileId, { includeExpired: true });
+        await this.assertProfileContext(context, profileId);
+        await this.profileState.writeBatch(profileId, { readIds: [], history: [], desktopMappings: [] });
+        await Promise.allSettled(mappings.map(mapping => chrome.notifications.clear(mapping.desktopId)));
+        await this.assertProfileContext(context, profileId);
+      } else {
+        await chrome.storage.sync.set({ readNotifications: [] });
+        await chrome.storage.local.set({ [this.notificationHistoryStorageKey]: [] });
+      }
+      this.notifications.clear();
+      this.updateBadge(0);
+    });
   }
 
   async forceRefreshNotifications() {
     return this.requestSync('forceRefresh', { force: true });
   }
 
-  async getNotifications() {
-    await this.ensureSettingsLoaded();
-    if (!this.activeProfile) await this.restoreActiveProfile();
-    if (!this.activeProfile && this.settings.redmineUrl && this.settings.apiKey) await this.resolveActiveProfile();
-    const history = await this.loadNotificationHistory();
-    if (history.length > 0) {
-      return history;
-    }
-
-    return Array.from(this.notifications.values()).sort((a, b) => b.updatedOn - a.updatedOn);
-  }
-
   async getCachedNotifications() {
     await this.ensureSettingsLoaded();
-    if (!this.activeProfile) await this.restoreActiveProfile();
-    if (!this.activeProfile) return { notifications: [], syncHealth: null };
-    const [notifications, syncHealth] = await Promise.all([
-      this.loadNotificationHistory(),
-      this.profileState.read(this.activeProfile.profileId, 'syncHealth', null)
+    const { maxNotifications } = this.settings;
+    if (!this.profileState) {
+      return { notifications: await this.loadNotificationHistory(), syncHealth: null, profileId: null, maxNotifications };
+    }
+    const emptyInbox = { notifications: [], syncHealth: null, profileId: null, maxNotifications };
+    if (!this.settings.redmineUrl || !this.settings.apiKey) return emptyInbox;
+    const context = await this.captureConfigContext();
+    const profile = await this.restoreActiveProfile(context);
+    if (!profile) return emptyInbox;
+    const { profileId } = profile;
+    const [history, syncHealth] = await Promise.all([
+      this.loadNotificationHistory(profileId),
+      this.profileState.read(profileId, 'syncHealth', null)
     ]);
-    return { notifications, syncHealth };
+    await this.assertProfileContext(context, profileId);
+    return { notifications: history, syncHealth, profileId, maxNotifications };
   }
 }
 
@@ -2714,55 +2914,26 @@ chrome.alarms.onAlarm.addListener((alarm) => {
 
 // Storage change listener to update settings and language
 chrome.storage.onChanged.addListener((changes, namespace) => {
-  if (namespace === 'sync') {
-    console.log('Storage changes detected:', Object.keys(changes));
-    
-    // Reload settings if any setting changed
-    if (Object.keys(changes).some(key => [
-      'redmineUrl',
-      'checkInterval',
-      'enableNotifications',
-      'enableSound',
-      'maxNotifications',
-      'onlyMyProjects',
-      'includeWatchedIssues',
-      'readNotifications',
-      'notificationProjectRules',
-      'notificationChangeFilters',
-      'notificationQuietHours',
-      'notificationBundling'
-    ].includes(key))) {
-      console.log('Settings changed, reloading...');
-      notificationManager.loadSettings().then(() => {
-        if (changes.redmineUrl) notificationManager.clearRetryMetadata();
-        // Restart periodic check if check interval changed
-        if (changes.checkInterval) {
-          console.log('Check interval changed, restarting periodic check');
-          ensurePeriodicAlarm();
+  const connectionChanged = namespace === 'sync' && changes.redmineUrl
+    || namespace === 'local' && (changes.apiKey || changes.credentialBindingV1);
+  const preferenceChanged = namespace === 'sync'
+    && Object.keys(changes).some(key => globalThis.ConfigManager.getSyncSettingKeys().includes(key));
+  if (connectionChanged) notificationManager.invalidateConnection();
+  if (connectionChanged || preferenceChanged) {
+    notificationManager.settingsRevision += 1;
+    notificationManager.settingsLoaded = false;
+    notificationManager.loadSettings().then(async () => {
+      if (namespace === 'sync' && changes.checkInterval) await ensurePeriodicAlarm();
+      if (namespace === 'sync' && changes.maxNotifications) {
+        const inbox = await notificationManager.getCachedNotifications();
+        if (inbox.profileId && !inbox.syncHealth?.stale) {
+          notificationManager.updateBadgeFromHistory(inbox.notifications);
         }
-      });
-    }
-    
-    // Reload language if language setting changed
-    if (changes.language) {
-      console.log('Language changed, reloading translations...');
-      notificationManager.loadLanguage();
-    }
+      }
+    }).catch(error => console.error('Failed to reload settings:', error));
   }
-
-  if (namespace === 'local' && changes.apiKey) {
-    console.log('Local credential change detected, reloading settings...');
-    const oldKey = changes.apiKey.oldValue;
-    const newKey = changes.apiKey.newValue;
-    const rotateBinding = notificationManager.profileState && oldKey !== newKey
-      ? notificationManager.profileState.rotateCredentialBinding(newKey)
-      : Promise.resolve();
-    rotateBinding.then(() => {
-      notificationManager.activeProfile = null;
-      return notificationManager.clearRetryMetadata();
-    }).then(() => {
-      return notificationManager.loadSettings();
-    }).catch(error => console.error('Failed to rotate credential binding:', error));
+  if (namespace === 'sync' && changes.language) {
+    notificationManager.loadLanguage();
   }
 });
 
@@ -2798,22 +2969,22 @@ chrome.runtime.onMessage.addListener((request, sender, sendResponse) => {
 
   switch (request.action) {
     case 'getNotifications':
-      return handleAsyncResponse(async () => ({
-        notifications: await notificationManager.getNotifications()
-      }));
+      return handleAsyncResponse(() => notificationManager.getCachedNotifications());
 
     case 'getCachedNotifications':
       return handleAsyncResponse(() => notificationManager.getCachedNotifications());
       
     case 'markAsRead':
       return handleAsyncResponse(async () => {
+        if (!request.profileId) throw new Error('profileMismatch');
         await notificationManager.markAsRead(request.notificationId, request.profileId);
         return { success: true };
       });
       
     case 'markAllAsRead':
       return handleAsyncResponse(async () => {
-        await notificationManager.markAllAsRead();
+        if (!request.profileId) throw new Error('profileMismatch');
+        await notificationManager.markAllAsRead(request.profileId);
         return { success: true };
       });
       
@@ -2829,18 +3000,19 @@ chrome.runtime.onMessage.addListener((request, sender, sendResponse) => {
     case 'refreshNotifications':
       return handleAsyncResponse(async () => {
         const syncResult = await notificationManager.requestSync('popup');
-        return { ...syncResult, notifications: await notificationManager.getNotifications() };
+        return { ...syncResult, ...await notificationManager.getCachedNotifications() };
       });
       
     case 'forceRefreshNotifications':
       return handleAsyncResponse(async () => {
         const syncResult = await notificationManager.forceRefreshNotifications();
-        return { ...syncResult, notifications: await notificationManager.getNotifications() };
+        return { ...syncResult, ...await notificationManager.getCachedNotifications() };
       });
       
     case 'clearNotificationHistory':
       return handleAsyncResponse(async () => {
-        await notificationManager.clearNotificationHistory();
+        if (!request.profileId) throw new Error('profileMismatch');
+        await notificationManager.clearNotificationHistory(request.profileId);
         return { success: true };
       });
 
@@ -2852,7 +3024,9 @@ chrome.runtime.onMessage.addListener((request, sender, sendResponse) => {
 
     case 'applyIssueChanges':
       return handleAsyncResponse(
-        () => notificationManager.applyIssueChanges(request.issueId, request.changes, request.profileId, request.notificationId),
+        () => notificationManager.applyIssueChanges(request.issueId, request.changes, request.profileId, request.notificationId, {
+          allowRetryAfterVerification: request.allowRetryAfterVerification === true
+        }),
         error => notificationManager.resolveIssueActionError(error)
       );
       

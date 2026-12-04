@@ -3,6 +3,7 @@ const path = require('node:path');
 const vm = require('node:vm');
 const { createInstrumenter } = require('istanbul-lib-instrument');
 const { ConfigManager } = require('./shared/config-manager.js');
+const { ProfileStateManager } = require('./shared/profile-state-manager.js');
 
 function createChromeMock() {
   return {
@@ -92,6 +93,7 @@ function loadBackgroundModule(chromeMock) {
 
   const filePath = path.join(__dirname, '..', 'background.js');
   const source = createInstrumenter({ compact: false }).instrumentSync(fs.readFileSync(filePath, 'utf8'), filePath);
+  const i18nSource = fs.readFileSync(path.join(__dirname, 'shared/i18n.js'), 'utf8');
   const sandbox = {
     module: { exports: {} },
     exports: {},
@@ -110,6 +112,7 @@ function loadBackgroundModule(chromeMock) {
     fetch: global.fetch && global.fetch._isMockFunction
       ? global.fetch
       : jest.fn().mockResolvedValue({
+      ok: true,
       json: () => Promise.resolve({
         extName: { message: 'MewMewNotification' },
         hostPermissionRequired: {
@@ -127,7 +130,7 @@ function loadBackgroundModule(chromeMock) {
   };
 
   vm.runInNewContext(
-    `${source}\nmodule.exports = { NotificationManager, RedmineAPI, HOST_PERMISSION_RECOVERY_NOTIFICATION_ID, ensurePeriodicAlarm, notificationManager, ALARM_NAME, RETRY_ALARM_NAME, RETRY_METADATA_KEY };`,
+    `${i18nSource}\nglobalThis.I18nManager = I18nManager;\n${source}\nmodule.exports = { NotificationManager, RedmineAPI, HOST_PERMISSION_RECOVERY_NOTIFICATION_ID, ensurePeriodicAlarm, notificationManager, ALARM_NAME, RETRY_ALARM_NAME, RETRY_METADATA_KEY };`,
     sandbox,
     { filename: filePath }
   );
@@ -426,6 +429,7 @@ describe('NotificationManager host permission recovery', () => {
     const chromeMock = createChromeMock();
     const { NotificationManager } = loadBackgroundModule(chromeMock);
     const manager = new NotificationManager();
+    manager.settings = { redmineUrl: 'https://redmine.example.com', apiKey: 'valid-api-key-123' };
     manager.activeProfile = { profileId: 'profile-b' };
     manager.profileState = {
       assertActiveProfile: jest.fn(async profileId => {
@@ -438,10 +442,89 @@ describe('NotificationManager host permission recovery', () => {
     };
     manager.createApiClient = jest.fn();
 
-    await expect(manager.applyIssueChanges(1, { statusId: 2 }, 'profile-a')).resolves.toEqual(
+    await expect(manager.applyIssueChanges(1, { statusId: 2 }, 'profile-a', 'issue_1')).resolves.toEqual(
       expect.objectContaining({ success: false, error: 'profileMismatch', status: 'failure' })
     );
     expect(manager.createApiClient).not.toHaveBeenCalled();
+  });
+
+  test('reports a committed write separately from a failed follow-up read', async () => {
+    const { NotificationManager } = loadBackgroundModule(createChromeMock());
+    const manager = new NotificationManager();
+    const action = jest.fn().mockResolvedValue({});
+    manager.createApiClient = jest.fn().mockResolvedValue({
+      applyIssueChanges: action,
+      getIssueActionContext: jest.fn().mockRejectedValue(new Error('Temporary read failure'))
+    });
+
+    await expect(manager.applyIssueChanges(7, { reply: 'Already sent' })).resolves.toEqual({
+      success: true, status: 'committedNeedsRefresh', requiresRefetch: true
+    });
+    expect(action).toHaveBeenCalledTimes(1);
+  });
+
+  test('keeps a write with an unknown outcome blocked after the worker restarts', async () => {
+    const { NotificationManager } = loadBackgroundModule(createChromeMock());
+    const profile = { profileId: 'profile-a', userId: 7 };
+    let intents = {};
+    const action = jest.fn()
+      .mockRejectedValueOnce(Object.assign(new Error('connectionTimeout'), { code: 'outcomeUnknown' }))
+      .mockResolvedValue({});
+    function createManager() {
+      const manager = new NotificationManager();
+      manager.profileState = {
+        read: async () => intents,
+        write: async (_profileId, _domain, value) => { intents = value; }
+      };
+      manager.captureConfigContext = jest.fn().mockResolvedValue({});
+      manager.assertNotificationOwnership = jest.fn().mockResolvedValue(profile);
+      manager.assertProfileContext = jest.fn().mockResolvedValue(undefined);
+      manager.createApiClient = jest.fn().mockResolvedValue({
+        applyIssueChanges: action,
+        getIssueActionContext: jest.fn().mockResolvedValue({ issue: { id: 7 } })
+      });
+      manager.syncUpdatedIssue = jest.fn().mockResolvedValue({ id: 'issue_7' });
+      return manager;
+    }
+    const reply = { reply: 'One reply' };
+    const first = createManager();
+    await expect(first.applyIssueChanges(7, reply, profile.profileId, 'issue_7')).resolves.toEqual(
+      expect.objectContaining({ success: false, status: 'outcomeUnknown', requiresRefetch: true })
+    );
+
+    const restarted = createManager();
+    await expect(restarted.getIssueActionContext(7, profile.profileId, 'issue_7')).resolves.toEqual(
+      expect.objectContaining({ success: true, requiresVerification: true })
+    );
+    await expect(restarted.applyIssueChanges(7, reply, profile.profileId, 'issue_7')).resolves.toEqual(
+      expect.objectContaining({ success: false, status: 'outcomeUnknown' })
+    );
+    expect(action).toHaveBeenCalledTimes(1);
+    await expect(restarted.applyIssueChanges(7, reply, profile.profileId, 'issue_7', {
+      allowRetryAfterVerification: true
+    })).resolves.toEqual(expect.objectContaining({ success: true, status: 'committed' }));
+    expect(action).toHaveBeenCalledTimes(2);
+    expect(intents).toEqual({});
+  });
+
+  test('credits an own write only if the newest Redmine journal accounts for the update', () => {
+    const { NotificationManager } = loadBackgroundModule(createChromeMock());
+    const manager = new NotificationManager();
+    const before = { subject: 'Issue', status: { id: 1, name: 'Open' }, updated_on: '2026-12-03T01:00:00Z' };
+    const ownUpdate = {
+      ...before,
+      status: { id: 2, name: 'Resolved' },
+      updated_on: '2026-12-03T03:00:00Z',
+      journals: [{
+        user: { id: 7 }, created_on: '2026-12-03T03:00:00Z', notes: 'Done',
+        details: [{ property: 'attr', name: 'status_id', old_value: '1', new_value: '2' }]
+      }]
+    };
+    const previous = manager.buildIssueSnapshot(before);
+    const changes = { reply: 'Done', statusId: 2 };
+    expect(manager.isConfirmedIssueAction(ownUpdate, manager.buildIssueSnapshot(ownUpdate), previous, 7, changes)).toBe(true);
+    ownUpdate.journals.push({ user: { id: 19 }, created_on: '2026-12-03T02:00:00Z', notes: 'External' });
+    expect(manager.isConfirmedIssueAction(ownUpdate, manager.buildIssueSnapshot(ownUpdate), previous, 7, changes)).toBe(false);
   });
 
   test('builds combined issue updates from only changed fields', () => {
@@ -504,6 +587,54 @@ describe('NotificationManager host permission recovery', () => {
     ));
     expect(redmineCalls).toHaveLength(1);
     delete global.fetch;
+  });
+
+  test('parses both Retry-After formats and accepts a zero delay', () => {
+    const { RedmineAPI } = loadBackgroundModule(createChromeMock());
+    const api = new RedmineAPI('https://redmine.example.com', 'valid-api-key-123');
+    const now = jest.spyOn(Date, 'now').mockReturnValue(Date.parse('2026-12-03T01:00:00Z'));
+    try {
+      expect(api.getRetryAfterSeconds(new Date('2026-12-03T01:02:00Z').toUTCString())).toBe(120);
+    } finally {
+      now.mockRestore();
+    }
+    expect(api.getRetryAfterSeconds('0')).toBe(0);
+    expect(api.getRetryAfterSeconds('500')).toBe(300);
+    expect(api.getRetryAfterSeconds('-20')).toBe(60);
+  });
+
+  test('rejects a successful user response that lacks a Redmine user ID', async () => {
+    const { RedmineAPI } = loadBackgroundModule(createChromeMock());
+    const api = new RedmineAPI('https://redmine.example.com', 'valid-api-key-123');
+    api.request = jest.fn().mockResolvedValue({ user: { login: 'no-id' } });
+    await expect(api.testConnection()).resolves.toEqual({ success: false, error: 'Invalid current user id' });
+  });
+
+  test('honors empty allowed statuses and follows the server member and project page size', async () => {
+    const { RedmineAPI } = loadBackgroundModule(createChromeMock());
+    const api = new RedmineAPI('https://redmine.example.com', 'valid-api-key-123');
+    api.request = jest.fn(async endpoint => {
+      const url = new URL(endpoint, 'https://redmine.example.com');
+      if (url.pathname === '/issues/1.json') {
+        return { issue: { id: 1, project: { id: 4 }, allowed_statuses: [] } };
+      }
+      const offset = Number(url.searchParams.get('offset'));
+      if (url.pathname === '/projects/4/memberships.json') {
+        const id = offset + 1;
+        return { memberships: [{ id, user: { id, name: `User ${id}` } }], offset, limit: 1, total_count: 2 };
+      }
+      if (url.pathname === '/projects.json') {
+        return { projects: [{ id: offset + 1 }], offset, limit: 1, total_count: 2 };
+      }
+      throw new Error('Unexpected endpoint');
+    });
+    await expect(api.getIssueActionContext(1)).resolves.toEqual(expect.objectContaining({
+      permissions: expect.objectContaining({ canChangeStatus: false, canChangeAssignee: true }),
+      statusOptions: [],
+      assigneeOptions: [{ id: 1, name: 'User 1' }, { id: 2, name: 'User 2' }]
+    }));
+    await expect(api.getProjects()).resolves.toEqual({ projects: [{ id: 1 }, { id: 2 }] });
+    expect(api.request).not.toHaveBeenCalledWith('/issue_statuses.json');
   });
 
   test('maps forbidden issue actions to a permission error', async () => {
@@ -767,9 +898,9 @@ describe('NotificationManager host permission recovery', () => {
         })
       })
     }));
-    expect(chromeMock.storage.local.set).toHaveBeenCalledWith({
+    expect(chromeMock.storage.local.set).toHaveBeenCalledWith(expect.objectContaining({
       notificationHistory: []
-    });
+    }));
 
     getIssuesSpy.mockRestore();
   });
@@ -815,14 +946,14 @@ describe('NotificationManager host permission recovery', () => {
       id: 'issue_8',
       title: '#8: Quiet-hours issue'
     }));
-    expect(chromeMock.storage.local.set).toHaveBeenCalledWith({
+    expect(chromeMock.storage.local.set).toHaveBeenCalledWith(expect.objectContaining({
       notificationHistory: [
         expect.objectContaining({
           id: 'issue_8',
           title: '#8: Quiet-hours issue'
         })
       ]
-    });
+    }));
     expect(manager.updateBadge).toHaveBeenCalledWith(1);
 
     getIssuesSpy.mockRestore();
@@ -976,7 +1107,7 @@ describe('NotificationManager host permission recovery', () => {
       })
     ], 'updated');
     expect(manager.notifications.size).toBe(1);
-    expect(chromeMock.storage.local.set).toHaveBeenCalledWith({
+    expect(chromeMock.storage.local.set).toHaveBeenCalledWith(expect.objectContaining({
       notificationHistory: [
         expect.objectContaining({
           id: bundledRecordId,
@@ -984,7 +1115,7 @@ describe('NotificationManager host permission recovery', () => {
           updatedOn: '2026-04-29T08:08:00.000Z'
         })
       ]
-    });
+    }));
 
     getIssuesSpy.mockRestore();
   });
@@ -1076,25 +1207,24 @@ describe('NotificationManager host permission recovery', () => {
     expect(Array.from(manager.notifications.keys())).toEqual(
       expect.arrayContaining([firstRecordId, secondRecordId])
     );
-    expect(chromeMock.storage.local.set).toHaveBeenCalledWith({
+    expect(chromeMock.storage.local.set).toHaveBeenCalledWith(expect.objectContaining({
       notificationHistory: [
         expect.objectContaining({ id: secondRecordId, updatedOn: '2026-04-29T08:12:00.000Z' }),
         expect.objectContaining({ id: firstRecordId, updatedOn: '2026-04-29T08:00:00.000Z' })
       ]
-    });
+    }));
 
     getIssuesSpy.mockRestore();
   });
 
   test('message handler returns a useful error for non-Error throws', async () => {
     const chromeMock = createChromeMock();
-    loadBackgroundModule(chromeMock);
-    await new Promise(resolve => setImmediate(resolve));
-    chromeMock.storage.sync.get.mockRejectedValue('storage unavailable');
+    const { notificationManager } = loadBackgroundModule(chromeMock);
+    jest.spyOn(notificationManager, 'getCachedNotifications').mockRejectedValue('storage unavailable');
     const handler = chromeMock.runtime.onMessage.addListener.mock.calls[0][0];
     const sendResponse = jest.fn();
 
-    const keepsChannelOpen = handler({ action: 'markAllAsRead' }, {}, sendResponse);
+    const keepsChannelOpen = handler({ action: 'getCachedNotifications' }, {}, sendResponse);
     await new Promise(resolve => setImmediate(resolve));
 
     expect(keepsChannelOpen).toBe(true);
@@ -1172,7 +1302,7 @@ describe('notification synchronization lifecycle', () => {
     const api = new RedmineAPI('https://redmine.example.com', 'valid-key');
     const request = api.makeRequest('/issues/1.json', { method: 'PUT', body: '{}' });
     const rejection = expect(request).rejects.toMatchObject({ message: 'connectionTimeout', code: 'outcomeUnknown' });
-    jest.advanceTimersByTime(30000);
+    await jest.advanceTimersByTimeAsync(30000);
     await rejection;
     expect(jest.getTimerCount()).toBe(0);
   });
@@ -1181,11 +1311,37 @@ describe('notification synchronization lifecycle', () => {
     const chromeMock = createChromeMock();
     const { NotificationManager } = loadBackgroundModule(chromeMock);
     const manager = new NotificationManager();
-    manager.activeProfile = { profileId: 'profile-a' };
-    const metadata = await manager.scheduleRetry({ retryCount: 2, retryAfterSeconds: 999 });
+    manager.settingsLoaded = true;
+    manager.settings = createNotificationManagerSettings();
+    const context = await manager.captureConfigContext();
+    const metadata = await manager.scheduleRetry({ retryCount: 2, retryAfterSeconds: 999 }, context, 'profile-a');
     expect(metadata).toEqual(expect.objectContaining({ retryCount: 2, profileId: 'profile-a' }));
     expect(metadata.nextAttemptAt).toBeLessThanOrEqual(Date.now() + 300000);
     expect(chromeMock.alarms.create).toHaveBeenCalledWith('redmine-notification-retry', { when: metadata.nextAttemptAt });
+  });
+
+  test('manual and periodic triggers wait for the saved rate-limit deadline before any API call', async () => {
+    const chromeMock = createChromeMock();
+    const { NotificationManager, RETRY_METADATA_KEY } = loadBackgroundModule(chromeMock);
+    const manager = new NotificationManager();
+    manager.settingsLoaded = true;
+    manager.settings = createNotificationManagerSettings();
+    manager.credentialBindingId = 'stored-binding';
+    manager.createApiClient = jest.fn();
+    const retry = {
+      retryCount: 1, nextAttemptAt: Date.now() + 120000, profileId: null,
+      serverScope: manager.settings.redmineUrl, bindingId: 'stored-binding'
+    };
+    chromeMock.storage.local.get.mockImplementation(async keys =>
+      keys.includes(RETRY_METADATA_KEY) ? { [RETRY_METADATA_KEY]: retry } : {}
+    );
+
+    for (const trigger of ['popup', 'forceRefresh', 'alarm']) {
+      await expect(manager.requestSync(trigger)).resolves.toEqual(expect.objectContaining({
+        status: 'retryScheduled', errorCode: 'rateLimited', retry
+      }));
+    }
+    expect(manager.createApiClient).not.toHaveBeenCalled();
   });
 
   test('maps the sound preference to every desktop notification silent option', async () => {
@@ -1215,20 +1371,20 @@ describe('lossless notification synchronization', () => {
     }));
     api.request = jest.fn(async endpoint => {
       const url = new URL(`https://redmine.example.com${endpoint}`);
-      const offset = Number(url.searchParams.get('offset'));
-      return { issues: allIssues.slice(offset, offset + 10), total_count: 25, offset, limit: 10 };
+      const firstId = Number(url.searchParams.get('issue_id')?.slice(2) || 1);
+      const remaining = allIssues.filter(issue => issue.id >= firstId);
+      return { issues: remaining.slice(0, 10), total_count: remaining.length, limit: 10 };
     });
     const result = await api.getIssuesLossless({ onlyMyProjects: true, cursor: '2026-07-11T00:10:00.000Z' });
     expect(result.issues).toHaveLength(25);
     expect(api.request).toHaveBeenCalledTimes(3);
-    const endpoints = api.request.mock.calls.map(call => call[0]);
-    expect(endpoints).toEqual(expect.arrayContaining([
-      expect.stringContaining('offset=0'), expect.stringContaining('offset=10'), expect.stringContaining('offset=20')
-    ]));
-    expect(endpoints[0]).toContain('status_id=*');
-    expect(endpoints[0]).toContain('updated_on=%3E%3D');
-    expect(new URL(`https://redmine.example.com${endpoints[0]}`).searchParams.get('updated_on'))
-      .toBe('>=2026-07-11T00:08:00Z');
+    const queries = api.request.mock.calls.map(([endpoint]) =>
+      new URL(`https://redmine.example.com${endpoint}`).searchParams
+    );
+    expect(queries.map(query => query.get('issue_id'))).toEqual([null, '>=11', '>=21']);
+    expect(queries[0].get('status_id')).toBe('*');
+    expect(queries[0].get('sort')).toBe('id:asc');
+    expect(queries[0].get('updated_on')).toBe('>=2026-07-11T00:08:00Z');
   });
 
   test('deduplicates equal timestamp events across assigned and watched pages', async () => {
@@ -1259,29 +1415,42 @@ describe('lossless notification synchronization', () => {
     ]);
   });
 
-  test('does not advance cursor when an earlier durable state write fails', async () => {
+  test('replays the same issue after a rejected batch without committing its snapshot or cursor', async () => {
     const chromeMock = createChromeMock();
     const { NotificationManager, RedmineAPI } = loadBackgroundModule(chromeMock);
     const manager = new NotificationManager();
     manager.settingsLoaded = true;
-    manager.settings = createNotificationManagerSettings({ maxNotifications: 10 });
+    manager.settings = createNotificationManagerSettings({ enableNotifications: false });
     manager.activeProfile = { profileId: 'profile-a' };
     manager.resolveActiveProfile = jest.fn().mockResolvedValue(manager.activeProfile);
     manager.ensureConfiguredHostAccess = jest.fn().mockResolvedValue();
-    const writes = [];
-    manager.profileState = {
-      read: jest.fn(async (_profile, domain, fallback) => domain === 'cursor'
-        ? { watermark: '2026-07-11T00:00:00.000Z', eventIds: [], reconciliationQueue: [], lastFullReconciliationAt: new Date().toISOString() }
-        : fallback),
-      write: jest.fn(async (_profile, domain) => {
-        writes.push(domain);
-        if (domain === 'history') throw new Error('history storage failed');
-      })
+    const originalCursor = {
+      scope: 'true:false', watermark: '2026-07-11T00:00:00.000Z',
+      reconciliationQueue: [], lastFullReconciliationAt: new Date().toISOString()
     };
-    jest.spyOn(RedmineAPI.prototype, 'getIssuesLossless').mockResolvedValue({ issues: [], total_count: 0, limit: 100 });
-    const result = await manager.checkNotifications();
-    expect(result).toEqual(expect.objectContaining({ success: false, errorCode: 'syncFailed' }));
-    expect(writes).not.toContain('cursor');
+    const state = { cursor: originalCursor };
+    manager.profileState = {
+      assertActiveProfile: jest.fn().mockResolvedValue(manager.activeProfile),
+      read: jest.fn(async (_profile, domain, fallback) => state[domain] ?? fallback),
+      write: jest.fn(),
+      writeBatch: jest.fn(async (_profile, values) => Object.assign(state, values))
+        .mockRejectedValueOnce(new Error('history storage failed'))
+    };
+    const scanStartedAt = '2026-07-11T00:10:00.000Z';
+    jest.spyOn(RedmineAPI.prototype, 'getIssuesLossless').mockResolvedValue({
+      fullScan: false, scanStartedAt,
+      issues: [{ id: 12, subject: 'Retain on replay', updated_on: '2026-07-11T00:01:00.000Z' }]
+    });
+
+    await expect(manager.checkNotifications()).resolves.toEqual(expect.objectContaining({
+      success: false, errorCode: 'syncFailed'
+    }));
+    expect(state).toEqual({ cursor: originalCursor });
+    expect(manager.notifications.size).toBe(0);
+    await expect(manager.checkNotifications()).resolves.toEqual(expect.objectContaining({ success: true }));
+    expect(state.cursor.watermark).toBe(scanStartedAt);
+    expect(state.history).toEqual([expect.objectContaining({ issueId: 12 })]);
+    expect(state.issueStates[12]).toEqual(expect.objectContaining({ subject: 'Retain on replay' }));
   });
 
   test('replays overlap idempotently and tolerates clock skew without duplicate delivery', async () => {
@@ -1354,7 +1523,8 @@ describe('lossless notification synchronization', () => {
 describe('desktop notification actions', () => {
   afterEach(() => delete global.chrome);
 
-  function configureDesktopManager(manager, profileId = 'profile-a') {
+  function configureDesktopManager(manager, profileId = 'profile-a', { cold = false } = {}) {
+    const profile = { profileId, serverScope: 'https://redmine.example.com' };
     const state = {
       desktopMappings: [],
       history: [{
@@ -1364,15 +1534,22 @@ describe('desktop notification actions', () => {
       readIds: [],
       syncHealth: {}
     };
-    manager.settings = createNotificationManagerSettings();
-    manager.activeProfile = { profileId };
+    if (!cold) {
+      manager.settings = createNotificationManagerSettings();
+      manager.settingsLoaded = true;
+      manager.activeProfile = profile;
+    }
     manager.profileState = {
       createBindingId: jest.fn(() => 'opaque-token'),
+      matchesIssueUrl: ProfileStateManager.matchesIssueUrl,
+      restoreActiveProfile: jest.fn(async () => profile),
       assertActiveProfile: jest.fn(async requested => {
-        if (requested !== manager.activeProfile.profileId) throw new Error('profileMismatch');
+        if (requested !== profileId) throw new Error('profileMismatch');
+        return profile;
       }),
       read: jest.fn(async (_profile, domain, fallback) => state[domain] ?? fallback),
-      write: jest.fn(async (_profile, domain, value) => { state[domain] = value; return value; })
+      write: jest.fn(async (_profile, domain, value) => { state[domain] = value; return value; }),
+      writeBatch: jest.fn(async (_profile, domains) => Object.assign(state, domains))
     };
     return state;
   }
@@ -1392,9 +1569,13 @@ describe('desktop notification actions', () => {
       expect.any(Function)
     );
 
+    chromeMock.storage.sync.get.mockResolvedValue({ redmineUrl: 'https://redmine.example.com' });
+    chromeMock.storage.local.get.mockResolvedValue({ apiKey: 'valid-api-key-123' });
     const restarted = new NotificationManager();
-    configureDesktopManager(restarted);
+    configureDesktopManager(restarted, 'profile-a', { cold: true });
     restarted.profileState.read.mockImplementation(async (_profile, domain, fallback) => state[domain] ?? fallback);
+    expect(restarted.activeProfile).toBeNull();
+    expect(restarted.settingsLoaded).toBe(false);
     await expect(restarted.handleDesktopClick('issue:opaquetoken')).resolves.toBe(true);
     expect(chromeMock.tabs.create).toHaveBeenCalledWith({ url: 'https://redmine.example.com/issues/1' });
   });
@@ -1427,28 +1608,91 @@ describe('desktop notification actions', () => {
     const manager = new NotificationManager();
     const state = configureDesktopManager(manager);
     const mapping = await manager.createDesktopMapping(state.history[0], 'single');
-    manager.markAsRead = jest.fn().mockResolvedValue();
+    const markAsRead = jest.spyOn(manager, 'markAsRead');
     await expect(manager.handleDesktopButton(mapping.desktopId, 0)).resolves.toBe(true);
     expect(chromeMock.tabs.create).toHaveBeenCalledWith({ url: state.history[0].url });
     await expect(manager.handleDesktopButton(mapping.desktopId, 1)).resolves.toBe(true);
-    expect(manager.markAsRead).toHaveBeenCalledWith('record-1', 'profile-a');
+    expect(markAsRead).toHaveBeenCalledWith('record-1', 'profile-a', expect.objectContaining({ desktopId: mapping.desktopId }));
+    expect(state.history[0].read).toBe(true);
     expect(state.desktopMappings).toEqual([]);
     await expect(manager.handleDesktopButton(mapping.desktopId, 1)).resolves.toBe(false);
-    expect(manager.markAsRead).toHaveBeenCalledTimes(1);
+    expect(markAsRead).toHaveBeenCalledTimes(1);
 
     const failed = await manager.createDesktopMapping(state.history[0], 'single');
-    manager.markAsRead.mockRejectedValueOnce(new Error('storage failed'));
+    state.history[0].read = false;
+    manager.profileState.writeBatch.mockRejectedValueOnce(new Error('storage failed'));
     await expect(manager.handleDesktopButton(failed.desktopId, 1)).resolves.toBe(false);
     expect(state.desktopMappings).toHaveLength(1);
+    expect(state.history[0].read).toBe(false);
     expect(state.syncHealth.lastErrorCode).toBe('desktopMarkReadFailed');
     await manager.removeDesktopMapping(failed.desktopId);
     expect(state.desktopMappings).toEqual([]);
   });
 
+  test('retains both read marks when concurrent actions update the same profile', async () => {
+    const chromeMock = createChromeMock();
+    const { NotificationManager } = loadBackgroundModule(chromeMock);
+    const manager = new NotificationManager();
+    const state = configureDesktopManager(manager);
+    state.history.push({ ...state.history[0], id: 'record-2', issueId: 2, url: 'https://redmine.example.com/issues/2' });
+
+    await Promise.all([
+      manager.markAsRead('record-1', 'profile-a'),
+      manager.markAsRead('record-2', 'profile-a')
+    ]);
+
+    expect(state.readIds).toEqual(['record-1', 'record-2']);
+    expect(state.history.map(record => record.read)).toEqual([true, true]);
+    expect(chromeMock.action.setBadgeText).toHaveBeenLastCalledWith({ text: '' });
+  });
+
+  test('clears only the current profile inbox and desktop notifications while preserving sync progress', async () => {
+    const chromeMock = createChromeMock();
+    const { NotificationManager } = loadBackgroundModule(chromeMock);
+    const manager = new NotificationManager();
+    const state = configureDesktopManager(manager);
+    const mapping = await manager.createDesktopMapping(state.history[0], 'single');
+    state.issueStates = { 1: { updatedOn: Date.parse(state.history[0].updatedOn) } };
+    state.cursor = { watermark: state.history[0].updatedOn };
+
+    await expect(manager.clearNotificationHistory('profile-b')).rejects.toThrow('profileMismatch');
+    expect(state.history).toHaveLength(1);
+    await manager.clearNotificationHistory('profile-a');
+
+    expect(manager.profileState.writeBatch).toHaveBeenCalledWith('profile-a', {
+      history: [], readIds: [], desktopMappings: []
+    });
+    expect(state.history).toEqual([]);
+    expect(state.issueStates[1].updatedOn).toBe(Date.parse(state.cursor.watermark));
+    const clearedIssueIds = chromeMock.notifications.clear.mock.calls.map(([id]) => id).filter(id => id.startsWith('issue:'));
+    expect(clearedIssueIds).toEqual([mapping.desktopId]);
+    expect(chromeMock.notifications.getAll).not.toHaveBeenCalled();
+  });
+
+  test('reports the display cap separately from retained history and applies it to unread badge counts', async () => {
+    const chromeMock = createChromeMock();
+    const { NotificationManager } = loadBackgroundModule(chromeMock);
+    const manager = new NotificationManager();
+    const state = configureDesktopManager(manager);
+    manager.settings.maxNotifications = 2;
+    state.history.push(
+      { ...state.history[0], id: 'record-2' },
+      { ...state.history[0], id: 'record-3' },
+      { ...state.history[0], id: 'record-4', read: true },
+      { ...state.history[0], id: 'legacy-record', url: 'https://previous-server.example/issues/1' }
+    );
+
+    const inbox = await manager.getCachedNotifications();
+    expect(inbox).toMatchObject({ profileId: 'profile-a', maxNotifications: 2 });
+    expect(inbox.notifications).toHaveLength(4);
+    manager.updateBadgeFromHistory(inbox.notifications);
+    expect(chromeMock.action.setBadgeText).toHaveBeenLastCalledWith({ text: '2' });
+  });
+
   test.each([
-    ['single', [null]],
-    ['batch', [null, null]]
-  ])('removes only the originating %s mapping when desktop creation fails', async (mappingType, records) => {
+    ['single', 1],
+    ['batch', 2]
+  ])('removes only the originating %s mapping when desktop creation fails', async (mappingType, count) => {
     const chromeMock = createChromeMock();
     chromeMock.notifications.create.mockImplementation((_notificationId, _options, callback) => {
       chromeMock.runtime.lastError = { message: 'platform rejected notification' };
@@ -1465,7 +1709,8 @@ describe('desktop notification actions', () => {
       expiresAt: Date.now() + 10000
     };
     state.desktopMappings.push(unrelated);
-    const notifications = records.map(() => state.history[0]);
+    state.history.push({ ...state.history[0], id: 'record-2', issueId: 2, url: 'https://redmine.example.com/issues/2' });
+    const notifications = state.history.slice(0, count);
 
     await expect(manager.showDesktopNotification(notifications, 'new')).resolves.toBeUndefined();
 

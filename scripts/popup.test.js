@@ -34,6 +34,7 @@ function createDocument(elements) {
       return elements[id];
     }),
     addEventListener: jest.fn(),
+    querySelectorAll: jest.fn(() => []),
     createElement: jest.fn(() => createMockElement()),
     createTextNode: jest.fn((value) => ({ textContent: value })),
     createDocumentFragment: jest.fn(() => ({ appendChild: jest.fn() }))
@@ -43,6 +44,7 @@ function createDocument(elements) {
 function loadBrowserClass(relativePath, exportName) {
   const filePath = path.join(__dirname, relativePath);
   const source = createInstrumenter({ compact: false }).instrumentSync(fs.readFileSync(filePath, 'utf8'), filePath);
+  const i18nSource = fs.readFileSync(path.join(__dirname, 'shared/i18n.js'), 'utf8');
   const sandbox = {
     module: { exports: {} },
     exports: {},
@@ -61,7 +63,7 @@ function loadBrowserClass(relativePath, exportName) {
     __coverage__: global.__coverage__ = global.__coverage__ || {}
   };
 
-  vm.runInNewContext(`${source}\nmodule.exports = ${exportName};`, sandbox, {
+  vm.runInNewContext(`${i18nSource}\nglobalThis.I18nManager = I18nManager;\n${source}\nmodule.exports = ${exportName};`, sandbox, {
     filename: filePath
   });
 
@@ -136,7 +138,7 @@ describe('PopupManager', () => {
   });
 
   test('loads notifications, keeps retained items, and triggers rendering', async () => {
-    manager.throttledRender = jest.fn();
+    manager.renderNotifications = jest.fn();
     global.chrome.runtime.sendMessage.mockResolvedValue({
       success: true,
       notifications: [
@@ -164,8 +166,7 @@ describe('PopupManager', () => {
       expect.objectContaining({ id: 1, read: false }),
       expect.objectContaining({ id: 3, read: false })
     ]);
-    expect(manager.throttledRender).toHaveBeenCalled();
-    expect(elements.loadingIndicator.style.display).toBe('flex');
+    expect(manager.renderNotifications).toHaveBeenCalled();
   });
 
   test('loads retained notifications before revalidation and exposes stale health', async () => {
@@ -180,7 +181,7 @@ describe('PopupManager', () => {
     );
     expect(manager.notifications).toEqual([expect.objectContaining({ id: 'cached-1' })]);
     expect(manager.renderNotifications).toHaveBeenCalled();
-    expect(global.document.getElementById('syncHealthStatus').textContent).toBe('syncStatusStale');
+    expect(global.document.getElementById('syncHealthStatus').textContent).toBe('syncStatusStale (syncFailed)');
   });
 
   test('renders 100 variable-height records without virtual scroll handlers', () => {
@@ -192,6 +193,27 @@ describe('PopupManager', () => {
     manager.renderAllNotifications(container);
     expect(appended).toHaveLength(100);
     expect(container.addEventListener).not.toHaveBeenCalledWith('scroll', expect.any(Function));
+  });
+
+  test('restores focus and caret to the same issue input after replacing the list', () => {
+    const card = { dataset: { notificationId: 'issue_1' } };
+    const replacement = createMockElement({ setSelectionRange: jest.fn() });
+    const container = createMockElement({ children: [card] });
+    elements.reply = replacement;
+    manager.visibleNotifications = [];
+    global.document.activeElement = createMockElement({
+      id: 'reply',
+      closest: jest.fn(() => card),
+      selectionStart: 4,
+      selectionEnd: 6,
+      selectionDirection: 'backward'
+    });
+
+    manager.renderAllNotifications(container);
+
+    expect(container.replaceChildren).toHaveBeenCalled();
+    expect(replacement.focus).toHaveBeenCalledWith({ preventScroll: true });
+    expect(replacement.setSelectionRange).toHaveBeenCalledWith(4, 6, 'backward');
   });
 
   test('supports Arrow, Home and End navigation for inbox tabs', () => {
@@ -211,6 +233,35 @@ describe('PopupManager', () => {
     expect(elements.notificationsList.style.display).toBe('none');
     expect(elements.errorState.style.display).toBe('block');
     expect(elements.errorText.textContent).toBe('load failed');
+  });
+
+  test('stops the loading indicator and shows Retry when startup cannot reach the worker', async () => {
+    jest.spyOn(console, 'error').mockImplementation(() => {});
+    global.chrome.runtime.sendMessage.mockRejectedValue(new Error('Worker unavailable'));
+
+    await manager.loadNotifications();
+
+    expect(elements.loadingIndicator.style.display).toBe('none');
+    expect(elements.errorState.style.display).toBe('block');
+    expect(elements.retryBtn.hidden).toBe(false);
+  });
+
+  test('passes the displayed profile to bulk actions and hides Mark all when no unread cards remain', async () => {
+    manager.displayedProfileId = 'profile-a';
+    manager.notifications = [{ id: 'issue_1', read: false }];
+    global.chrome.runtime.sendMessage.mockResolvedValue({ success: true });
+
+    await manager.markAllAsRead();
+    expect(global.chrome.runtime.sendMessage).toHaveBeenLastCalledWith(
+      { action: 'markAllAsRead', profileId: 'profile-a' }, expect.any(Function)
+    );
+    expect(elements.markAllReadBtn.style.display).toBe('none');
+
+    await manager.clearNotificationHistory();
+    expect(global.chrome.runtime.sendMessage).toHaveBeenLastCalledWith(
+      { action: 'clearNotificationHistory', profileId: 'profile-a' }, expect.any(Function)
+    );
+    expect(manager.notifications).toEqual([]);
   });
 
   test('marks a notification as read and re-renders the list', async () => {
@@ -354,6 +405,22 @@ describe('PopupManager', () => {
     ]);
   });
 
+  test('applies the display limit after searching and filtering retained history', () => {
+    manager.updateInboxSnapshot({
+      profileId: 'profile-a',
+      maxNotifications: 1,
+      notifications: [
+        { id: 'issue_1', title: 'Newer', read: true, updatedOn: '2026-04-29T08:00:00Z' },
+        { id: 'issue_2', title: 'Older', read: false, updatedOn: '2026-04-28T08:00:00Z' }
+      ]
+    });
+
+    expect(manager.getVisibleNotifications().map(item => item.id)).toEqual(['issue_2']);
+    manager.activeInboxView = 'all';
+    manager.searchQuery = 'older';
+    expect(manager.getVisibleNotifications().map(item => item.id)).toEqual(['issue_2']);
+  });
+
   test('uses view-specific empty state messages', () => {
     manager.searchQuery = 'missing';
     expect(manager.getEmptyStateMessage()).toBe('noMatchingNotifications');
@@ -428,6 +495,8 @@ describe('PopupManager', () => {
 
   test('preserves cached state without starting a second refresh when force refresh fails', async () => {
     manager.loadNotifications = jest.fn();
+    manager.renderNotifications = jest.fn();
+    manager.notifications = [{ id: 'issue_1', read: false }];
     global.chrome.runtime.sendMessage.mockResolvedValue({
       success: false,
       notifications: []
@@ -443,6 +512,8 @@ describe('PopupManager', () => {
     );
     expect(manager.loadNotifications).not.toHaveBeenCalled();
     expect(elements.refreshBtn.disabled).toBe(false);
+    expect(manager.notifications).toEqual([{ id: 'issue_1', read: false }]);
+    expect(elements.retryBtn.hidden).toBe(false);
   });
 
   test('does not open tabs for unsafe notification URLs', async () => {
@@ -629,6 +700,62 @@ describe('PopupManager', () => {
     expect(actionState.replyText).toBe('');
     expect(actionState.success).toBe('issueChangesSuccess');
     expect(actionState.statusId).toBe('3');
+  });
+
+  test('locks an uncertain draft until the user reloads and verifies the Redmine issue', async () => {
+    manager.renderNotifications = jest.fn();
+    manager.notifications = [{ id: 'issue_1', issueId: 1, profileId: 'profile-a' }];
+    const state = manager.getIssueActionState('issue_1');
+    const context = { permissions: { canReply: true }, current: {} };
+    state.context = context;
+    state.replyText = 'Please check the change';
+    global.chrome.runtime.sendMessage.mockResolvedValueOnce({
+      success: false, status: 'outcomeUnknown', requiresRefetch: true, error: 'Timed out'
+    });
+
+    await manager.submitIssueChanges('issue_1');
+    expect(state.submissionStatus).toBe('verificationRequired');
+    expect(state.replyText).toBe('Please check the change');
+    manager.acknowledgeIssueRetry('issue_1');
+    await manager.submitIssueChanges('issue_1');
+    expect(global.chrome.runtime.sendMessage).toHaveBeenCalledTimes(1);
+
+    global.chrome.runtime.sendMessage.mockResolvedValueOnce({ success: true, context, requiresVerification: true });
+    await manager.loadIssueActionContext('issue_1', { verifyPreviousWrite: true });
+    await manager.submitIssueChanges('issue_1');
+    expect(global.chrome.runtime.sendMessage).toHaveBeenCalledTimes(2);
+
+    manager.acknowledgeIssueRetry('issue_1');
+    global.chrome.runtime.sendMessage.mockResolvedValueOnce({ success: true, status: 'committed', context });
+    await manager.submitIssueChanges('issue_1');
+    expect(global.chrome.runtime.sendMessage).toHaveBeenLastCalledWith(
+      expect.objectContaining({ action: 'applyIssueChanges', allowRetryAfterVerification: true }),
+      expect.any(Function)
+    );
+    expect(state.replyText).toBe('');
+  });
+
+  test('clears a committed draft and reloads context before permitting a new submission', async () => {
+    manager.renderNotifications = jest.fn();
+    manager.notifications = [{ id: 'issue_1', issueId: 1, profileId: 'profile-a' }];
+    const state = manager.getIssueActionState('issue_1');
+    const context = { permissions: { canReply: true }, current: {} };
+    state.context = context;
+    state.replyText = 'Saved comment';
+    global.chrome.runtime.sendMessage.mockResolvedValueOnce({
+      success: true, status: 'committedNeedsRefresh', requiresRefetch: true
+    });
+
+    await manager.submitIssueChanges('issue_1');
+    expect(state.replyText).toBe('');
+    expect(state.success).toBe('issueChangesSuccess');
+    expect(state.submissionStatus).toBe('refreshRequired');
+    expect(manager.isIssueFormLocked(state)).toBe(true);
+
+    global.chrome.runtime.sendMessage.mockResolvedValueOnce({ success: true, context });
+    await manager.loadIssueActionContext('issue_1', { verifyPreviousWrite: true });
+    expect(manager.isIssueFormLocked(state)).toBe(false);
+    expect(state.replyText).toBe('');
   });
 
   test('builds pending changes from only filled or modified fields', () => {

@@ -1,9 +1,9 @@
 class OptionsManager {
   constructor() {
-    this.currentLanguage = 'en';
-    this.translations = {};
+    this.i18n = new globalThis.I18nManager();
     this.settings = {};
     this.availableNotificationProjects = [];
+    this.projectLoadRevision = 0;
     this.statusHideTimers = new Map();
     this.init();
   }
@@ -11,46 +11,21 @@ class OptionsManager {
   async init() {
     await this.loadLanguage();
     await this.loadSettings();
-    this.setupEventListeners();
     
     // Initialize language options dynamically (with fallback to static options)
     await this.initializeLanguageOptions();
     
     this.updateUI();
+    this.populateForm();
+    this.setupEventListeners();
     await this.syncConfiguredPermissionStatus();
     await this.loadNotificationProjects();
-    this.populateForm();
   }
 
   async loadLanguage(languageOverride) {
-    try {
-      if (languageOverride) {
-        this.currentLanguage = languageOverride;
-      } else {
-        const result = await chrome.storage.sync.get(['language']);
-        const configManagerClass = this.getConfigManagerClass();
-        const languageSettings = configManagerClass?.normalizeStorageResult
-          ? configManagerClass.normalizeStorageResult(result)
-          : (result && typeof result === 'object' ? result : {});
-        this.currentLanguage = languageSettings.language || 'en';
-      }
-      
-      const response = await fetch(`_locales/${this.currentLanguage}/messages.json`);
-      if (!response.ok) {
-        throw new Error(`HTTP ${response.status}`);
-      }
-      this.translations = await response.json();
-      document.documentElement.lang = this.currentLanguage.replace('_', '-');
-      return this.translations;
-    } catch (error) {
-      console.error('Failed to load language:', error);
-      // Fallback to English if loading fails
-      if (this.currentLanguage !== 'en') {
-        return this.loadLanguage('en');
-      }
-      this.translations = {};
-      return this.translations;
-    }
+    const translations = await this.i18n.loadLanguage(languageOverride);
+    document.documentElement.lang = this.i18n.getCurrentLanguage().replace('_', '-');
+    return translations;
   }
 
   async loadSettings() {
@@ -74,7 +49,7 @@ class OptionsManager {
               'includeWatchedIssues'
             ]
       ),
-      chrome.storage.local.get(['apiKey'])
+      chrome.storage.local.get(['apiKey', 'credentialBindingV1'])
     ]);
 
     this.settings = configManagerClass?.normalizeRuntimeSettings
@@ -93,17 +68,7 @@ class OptionsManager {
   }
 
   translate(key, substitutions = []) {
-    const translation = this.translations[key];
-    if (!translation) return key;
-    
-    let message = translation.message;
-    if (substitutions.length > 0) {
-      substitutions.forEach((sub, index) => {
-        message = message.replace(`$${index + 1}`, sub);
-      });
-    }
-    
-    return message;
+    return this.i18n.translate(key, substitutions);
   }
 
   getConfigManagerClass() {
@@ -390,13 +355,22 @@ class OptionsManager {
       return [];
     }
 
-    return Array.from(projectSelection.querySelectorAll('.project-checkbox-input'))
+    const checkboxes = Array.from(projectSelection.querySelectorAll('.project-checkbox-input'));
+    const visibleProjectIds = new Set(checkboxes.map(checkbox => Number(checkbox.value)));
+    const selectedProjectIds = checkboxes
       .filter(checkbox => checkbox.checked === true)
       .map(checkbox => Number.parseInt(checkbox.value, 10))
       .filter(value => Number.isSafeInteger(value) && value > 0);
+    const mode = this.getSelectedNotificationProjectRuleMode();
+    const rules = this.settings.notificationProjectRules;
+    if (rules?.mode === mode && mode !== 'all') {
+      const savedIds = (mode === 'include' ? rules.includeProjectIds : rules.excludeProjectIds) || [];
+      selectedProjectIds.push(...savedIds.filter(id => !visibleProjectIds.has(id)));
+    }
+    return selectedProjectIds;
   }
 
-  renderNotificationProjectOptions() {
+  renderNotificationProjectOptions(selection) {
     const projectSelection = document.getElementById('notificationProjectSelection');
     if (!projectSelection) {
       return;
@@ -404,13 +378,13 @@ class OptionsManager {
 
     const projectRules = this.settings.notificationProjectRules || { mode: 'all' };
     const selectedProjectIds = new Set(
-      (
+      (selection ?? (
         projectRules.mode === 'include'
           ? projectRules.includeProjectIds
           : projectRules.mode === 'exclude'
             ? projectRules.excludeProjectIds
             : []
-      ).map(value => String(value))
+      )).map(value => String(value))
     );
 
     projectSelection.innerHTML = '';
@@ -489,6 +463,7 @@ class OptionsManager {
   }
 
   async loadNotificationProjects({ forceRefresh = false } = {}) {
+    const revision = ++this.projectLoadRevision;
     const refreshButton = document.getElementById('refreshNotificationProjectsBtn');
     const statusElementId = 'notificationProjectStatus';
 
@@ -511,10 +486,12 @@ class OptionsManager {
         forceRefresh
       });
 
+      if (revision !== this.projectLoadRevision) return [];
       if (!response?.success) {
         throw new Error(response?.error || 'loadError');
       }
 
+      const selection = this.getSelectedNotificationProjectIds();
       this.availableNotificationProjects = Array.isArray(response.projects)
         ? [...response.projects].sort((left, right) => {
           const leftName = String(left?.name || '');
@@ -527,7 +504,7 @@ class OptionsManager {
           return Number(left?.id || 0) - Number(right?.id || 0);
         })
         : [];
-      this.renderNotificationProjectOptions();
+      this.renderNotificationProjectOptions(selection);
 
       if (this.availableNotificationProjects.length === 0) {
         this.showPersistentStatus(statusElementId, 'info', this.translate('notificationProjectsEmpty'));
@@ -537,12 +514,11 @@ class OptionsManager {
 
       return this.availableNotificationProjects;
     } catch (error) {
-      this.availableNotificationProjects = [];
-      this.renderNotificationProjectOptions();
+      if (revision !== this.projectLoadRevision) return [];
       this.showPersistentStatus(statusElementId, 'error', this.resolveErrorMessage(error.message || String(error)));
       return [];
     } finally {
-      if (refreshButton) {
+      if (refreshButton && revision === this.projectLoadRevision) {
         refreshButton.disabled = false;
         refreshButton.textContent = this.translate('refreshProjectList');
       }
@@ -851,7 +827,7 @@ class OptionsManager {
       }
 
       const translations = await response.json();
-      const requiredKeys = Object.keys(this.translations); // Current language keys as reference
+      const requiredKeys = Object.keys(this.i18n.getTranslations());
       const missingKeys = requiredKeys.filter(key => !translations[key]);
 
       return {
@@ -1151,9 +1127,6 @@ class OptionsManager {
       return;
     }
 
-    // Use API key directly
-    const apiKeyToSave = apiKey;
-
     // Disable button and show loading
     button.disabled = true;
     button.textContent = this.translate('saving');
@@ -1167,26 +1140,17 @@ class OptionsManager {
 
       const previousUrl = this.settings.redmineUrl;
       const configManagerClass = this.getConfigManagerClass();
-      const { syncSettings, localSettings } = configManagerClass?.splitSettingsBySensitivity
-        ? configManagerClass.splitSettingsBySensitivity({
-            redmineUrl: normalizedUrl,
-            apiKey: apiKeyToSave
-          })
-        : {
-            syncSettings: { redmineUrl: normalizedUrl },
-            localSettings: { apiKey: apiKeyToSave }
-          };
-
-      await Promise.all([
-        chrome.storage.sync.set(syncSettings),
-        chrome.storage.local.set(localSettings)
-      ]);
+      await configManagerClass.saveRedmineConnection(normalizedUrl, apiKey);
 
       if (this.shouldRemoveOriginPermission(previousUrl, normalizedUrl)) {
         await this.removeOriginPermission(previousUrl);
       }
 
       // Update local settings
+      if (this.settings.redmineUrl !== normalizedUrl || this.settings.apiKey !== apiKey) {
+        this.availableNotificationProjects = [];
+        this.renderNotificationProjectOptions();
+      }
       this.settings.redmineUrl = normalizedUrl;
       this.settings.apiKey = apiKey;
       await this.loadNotificationProjects({ forceRefresh: true });
@@ -1310,7 +1274,6 @@ class OptionsManager {
       this.showStatus('languageStatus', 'success', this.translate('languageSettingsSaved'));
       
       // Auto-reload language
-      this.currentLanguage = languageSettings.language;
       await this.loadLanguage();
       this.updateUI();
     } catch (error) {
@@ -1318,107 +1281,6 @@ class OptionsManager {
     } finally {
       button.disabled = false;
       button.textContent = this.translate('saveLanguageSettings');
-    }
-  }
-
-  async saveSettings() {
-    const button = document.getElementById('saveBtn');
-    
-    // Get form values
-    const redmineUrl = this.sanitizeInput(document.getElementById('redmineUrl').value);
-    const apiKey = document.getElementById('apiKey').value.trim();
-    const checkIntervalValue = document.getElementById('checkInterval').value;
-    const maxNotificationsValue = document.getElementById('maxNotifications').value;
-
-    // Validate URL format
-    const urlValidation = this.validateUrl(redmineUrl);
-    if (!urlValidation.valid) {
-      this.showStatus('saveStatus', 'error', urlValidation.message);
-      return;
-    }
-    const normalizedUrl = urlValidation.normalizedUrl;
-
-    // Validate API key format
-    const apiKeyValidation = this.validateApiKey(apiKey);
-    if (!apiKeyValidation.valid) {
-      this.showStatus('saveStatus', 'error', apiKeyValidation.message);
-      return;
-    }
-
-    // Validate check interval
-    const checkIntervalValidation = this.validateNumber(checkIntervalValue, 1, 1440, this.translate('checkInterval'));
-    if (!checkIntervalValidation.valid) {
-      this.showStatus('saveStatus', 'error', checkIntervalValidation.message);
-      return;
-    }
-
-    // Validate max notifications
-    const maxNotificationsValidation = this.validateNumber(maxNotificationsValue, 1, 1000, this.translate('maxNotifications'));
-    if (!maxNotificationsValidation.valid) {
-      this.showStatus('saveStatus', 'error', maxNotificationsValidation.message);
-      return;
-    }
-
-    const settings = {
-      redmineUrl: normalizedUrl,
-      apiKey: apiKey,
-      checkInterval: checkIntervalValidation.value,
-      enableNotifications: document.getElementById('enableNotifications').checked,
-      enableSound: document.getElementById('enableSound').checked,
-      onlyMyProjects: document.getElementById('onlyMyProjects').checked,
-      includeWatchedIssues: document.getElementById('includeWatchedIssues').checked,
-      maxNotifications: maxNotificationsValidation.value,
-      language: document.getElementById('languageSelect').value
-    };
-
-    // Disable button and show loading
-    button.disabled = true;
-    button.textContent = this.translate('saving');
-
-    try {
-      const permissionResult = await this.ensureOriginPermission(normalizedUrl);
-      if (!permissionResult.granted) {
-        this.showStatus('saveStatus', 'error', permissionResult.message);
-        return;
-      }
-
-      const previousUrl = this.settings.redmineUrl;
-      const configManagerClass = this.getConfigManagerClass();
-      const { syncSettings, localSettings } = configManagerClass?.splitSettingsBySensitivity
-        ? configManagerClass.splitSettingsBySensitivity(settings)
-        : {
-            syncSettings: { ...settings, apiKey: undefined },
-            localSettings: { apiKey: apiKey }
-          };
-
-      if (syncSettings.apiKey === undefined) {
-        delete syncSettings.apiKey;
-      }
-
-      await Promise.all([
-        chrome.storage.sync.set(syncSettings),
-        chrome.storage.local.set(localSettings)
-      ]);
-
-      if (this.shouldRemoveOriginPermission(previousUrl, normalizedUrl)) {
-        await this.removeOriginPermission(previousUrl);
-      }
-
-      // Update local settings
-      this.settings = {
-        ...settings,
-        apiKey: apiKey
-      };
-      this.showStatus(
-        'saveStatus',
-        permissionResult.warningMessage ? 'warning' : 'success',
-        this.buildStatusMessage('settingsSaved', permissionResult.warningMessage)
-      );
-    } catch (error) {
-      this.showStatus('saveStatus', 'error', this.translate('saveError') + ': ' + error.message);
-    } finally {
-      button.disabled = false;
-      button.textContent = this.translate('save');
     }
   }
 
@@ -1443,10 +1305,10 @@ class OptionsManager {
         };
 
     try {
-      await Promise.all([
-        chrome.storage.sync.set(defaultSettings),
-        chrome.storage.local.remove(['apiKey'])
-      ]);
+      await configManagerClass.withCredentialStorage(async () => {
+        await chrome.storage.local.remove(['apiKey', 'credentialBindingV1']);
+        await chrome.storage.sync.set(defaultSettings);
+      });
 
       if (previousUrl) {
         await this.removeOriginPermission(previousUrl);
@@ -1457,6 +1319,7 @@ class OptionsManager {
         apiKey: ''
       };
       this.availableNotificationProjects = [];
+      ++this.projectLoadRevision;
       this.populateForm();
       this.showPersistentStatus('notificationProjectStatus', 'info', this.translate('notificationProjectsUnavailable'));
       this.showStatus('saveStatus', 'success', this.translate('settingsReset'));
@@ -1468,7 +1331,6 @@ class OptionsManager {
   async changeLanguage(language) {
     try {
       await chrome.storage.sync.set({ language });
-      this.currentLanguage = language;
       await this.loadLanguage();
       this.updateUI();
     } catch (error) {

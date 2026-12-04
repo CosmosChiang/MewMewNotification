@@ -727,5 +727,11 @@
   "connectionRetrying": { "message": "接続に失敗したため再試行しています" },
   "rateLimitWarning": { "message": "要求が多すぎるため後で再試行します" },
   "syncStatusLastSuccess": { "message": "前回の同期成功：$1" },
-  "by": { "message": "作成者" }
+  "by": { "message": "作成者" },
+  "notificationInboxViews": { "message": "通知の受信トレイ表示" },
+  "issueWriteVerificationRequired": { "message": "前回の変更は Redmine に反映されている可能性があります。再送信する前に Redmine でチケットを確認し、詳細を再読み込みしてください。" },
+  "issueWriteRefreshRequired": { "message": "変更を保存しました。次の変更を行う前にチケットの詳細を再読み込みしてください。" },
+  "reloadIssueDetails": { "message": "チケットの詳細を再読み込み" },
+  "allowIssueRetry": { "message": "Redmine で確認済み" },
+  "confirmIssueRetryAfterVerification": { "message": "Redmine でチケットを確認し、次の送信には適用が必要な変更だけが含まれることを確認してください。" }
 }

@@ -736,5 +736,11 @@
   "actionFailedRetry": { "message": "The action failed. Please retry." },
   "openIssue": { "message": "Open issue" },
   "soundPlatformLimitation": { "message": "Notification sound depends on browser and operating-system settings" },
-  "syncStatusLastSuccess": { "message": "Last successful sync: $1" }
+  "syncStatusLastSuccess": { "message": "Last successful sync: $1" },
+  "notificationInboxViews": { "message": "Notification inbox views" },
+  "issueWriteVerificationRequired": { "message": "The previous change may already be on Redmine. Check the issue in Redmine and reload issue details before submitting again." },
+  "issueWriteRefreshRequired": { "message": "Your changes were saved. Reload issue details before making another change." },
+  "reloadIssueDetails": { "message": "Reload issue details" },
+  "allowIssueRetry": { "message": "Confirm that I checked Redmine" },
+  "confirmIssueRetryAfterVerification": { "message": "Confirm that you checked Redmine and that your next submission contains only changes that still need to be applied." }
 }
