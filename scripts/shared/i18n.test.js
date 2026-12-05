@@ -152,6 +152,22 @@ describe('I18nManager', () => {
 
       consoleSpy.mockRestore();
     });
+
+    test('keeps the newer language when an older request finishes later', async () => {
+      const older = Promise.withResolvers();
+      global.fetch.mockReturnValueOnce(older.promise).mockResolvedValueOnce({
+        ok: true,
+        json: async () => ({ app: { message: '日本語' } })
+      });
+
+      const pending = i18nManager.loadLanguage('zh_TW');
+      await i18nManager.loadLanguage('ja');
+      older.resolve({ ok: true, json: async () => ({ app: { message: '繁體中文' } }) });
+      await pending;
+
+      expect(i18nManager.getCurrentLanguage()).toBe('ja');
+      expect(i18nManager.translate('app')).toBe('日本語');
+    });
   });
 
   describe('translate', () => {
@@ -188,6 +204,11 @@ describe('I18nManager', () => {
     test('should handle multiple substitutions', () => {
       const result = i18nManager.translate('notifications', ['5', 'Redmine']);
       expect(result).toBe('You have 5 notifications from Redmine');
+    });
+
+    test('substitutes all occurrences and treats inserted text literally', () => {
+      i18nManager.translations.example = { message: '$1 $2 $1' };
+      expect(i18nManager.translate('example', ['$2', '$&'])).toBe('$2 $& $2');
     });
 
     test('should handle no substitutions array', () => {

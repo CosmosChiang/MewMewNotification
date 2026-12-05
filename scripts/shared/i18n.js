@@ -1,59 +1,55 @@
-// Shared internationalization utility
 class I18nManager {
   constructor() {
     this.currentLanguage = 'en';
     this.translations = {};
+    this.loadVersion = 0;
   }
 
   async loadLanguage(languageOverride) {
+    const version = ++this.loadVersion;
+    let language = languageOverride || 'en';
     try {
-      if (languageOverride) {
-        this.currentLanguage = languageOverride;
-      } else {
+      if (!languageOverride) {
         const result = await chrome.storage.sync.get(['language']);
-        const languageSettings = globalThis.ConfigManager?.normalizeStorageResult
-          ? globalThis.ConfigManager.normalizeStorageResult(result)
-          : (result && typeof result === 'object' ? result : {});
-        this.currentLanguage = languageSettings.language || 'en';
+        language = result?.language || 'en';
       }
-      
-      // Load translations
-      const response = await fetch(`_locales/${this.currentLanguage}/messages.json`);
-      if (!response.ok) {
-        throw new Error(`Failed to load language file: ${response.status}`);
-      }
-      
-      this.translations = await response.json();
-      return this.translations;
     } catch (error) {
       console.error('Failed to load language:', error);
-      
-      // Fallback to English if loading fails
-      if (this.currentLanguage !== 'en') {
-        return this.loadLanguage('en');
-      }
-      
-      // If even English fails, return empty object
-      this.translations = {};
-      return this.translations;
     }
+
+    if (typeof language !== 'string' || !/^[a-z]{2,3}(?:_[a-z0-9]+)*$/i.test(language)) {
+      language = 'en';
+    }
+
+    let translations = {};
+    for (const candidate of new Set([language, 'en'])) {
+      language = candidate;
+      try {
+        const file = `_locales/${candidate}/messages.json`;
+        const response = await fetch(chrome.runtime?.getURL?.(file) || file);
+        if (!response.ok) throw new Error(`Failed to load language file: ${response.status}`);
+        translations = await response.json();
+        break;
+      } catch (error) {
+        console.error('Failed to load language:', error);
+      }
+    }
+
+    if (version === this.loadVersion) {
+      this.currentLanguage = language;
+      this.translations = translations;
+    }
+    return this.translations;
   }
 
   translate(key, substitutions = []) {
-    const translation = this.translations[key];
-    if (!translation) {
+    const message = this.translations[key]?.message;
+    if (typeof message !== 'string') {
       console.warn(`Translation missing for key: ${key}`);
       return key;
     }
-    
-    let message = translation.message;
-    if (substitutions && substitutions.length > 0) {
-      substitutions.forEach((sub, index) => {
-        message = message.replace(`$${index + 1}`, sub);
-      });
-    }
-    
-    return message;
+
+    return message.replace(/\$([1-9]\d*)/g, (placeholder, index) => substitutions?.[index - 1] ?? placeholder);
   }
 
   getCurrentLanguage() {
@@ -65,9 +61,8 @@ class I18nManager {
   }
 }
 
-// Export for use in other modules
 if (typeof module !== 'undefined' && module.exports) {
   module.exports = I18nManager;
 } else {
-  window.I18nManager = I18nManager;
+  globalThis.I18nManager = I18nManager;
 }

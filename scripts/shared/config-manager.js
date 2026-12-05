@@ -225,10 +225,13 @@ class ConfigManager {
   static normalizeRuntimeSettings(syncSettings, localSettings) {
     const normalizedSyncSettings = this.normalizeSyncSettings(syncSettings);
     const normalizedLocalSettings = this.normalizeStorageResult(localSettings);
+    const binding = normalizedLocalSettings.credentialBindingV1;
+    const connection = this.validateRedmineUrl(normalizedSyncSettings.redmineUrl);
+    const matchesServer = !binding?.serverScope || binding.serverScope === connection.normalizedUrl;
 
     return {
       ...normalizedSyncSettings,
-      apiKey: typeof normalizedLocalSettings.apiKey === 'string'
+      apiKey: matchesServer && typeof normalizedLocalSettings.apiKey === 'string'
         ? normalizedLocalSettings.apiKey
         : ''
     };
@@ -386,14 +389,14 @@ class ConfigManager {
         };
       }
 
-      if (!urlObj.hostname) {
+      if (!urlObj.hostname || urlObj.username || urlObj.password || /[?#]/.test(urlObj.href)) {
         return {
           valid: false,
           messageKey: 'invalidUrlFormat'
         };
       }
 
-      const normalizedUrl = urlObj.toString().replace(/\/$/, '');
+      const normalizedUrl = `${urlObj.origin}${urlObj.pathname.replace(/\/+$/, '')}`;
       const originPattern = this.getOriginPattern(urlObj);
 
       if (urlObj.protocol === 'https:') {
@@ -451,13 +454,22 @@ class ConfigManager {
   }
 
   static async migrateLegacyApiKey() {
+    return this.withCredentialStorage(() => this.migrateStoredApiKey());
+  }
+
+  static withCredentialStorage(operation) {
+    const locks = globalThis.navigator?.locks;
+    return locks ? locks.request('redmine-credential-storage', operation) : operation();
+  }
+
+  static async migrateStoredApiKey() {
     if (!chrome?.storage?.sync || !chrome?.storage?.local) {
       return '';
     }
 
     const [syncResult, localResult] = await Promise.all([
-      chrome.storage.sync.get(['apiKey']),
-      chrome.storage.local.get(['apiKey'])
+      chrome.storage.sync.get(['apiKey', 'redmineUrl']),
+      chrome.storage.local.get(['apiKey', 'credentialBindingV1', 'activeProfileV1'])
     ]);
 
     const syncSettings = this.normalizeStorageResult(syncResult);
@@ -465,29 +477,46 @@ class ConfigManager {
     const localApiKey = typeof localSettings.apiKey === 'string' ? localSettings.apiKey : '';
     const syncApiKey = typeof syncSettings.apiKey === 'string' ? syncSettings.apiKey : '';
 
-    if (localApiKey) {
-      if (globalThis.ProfileStateManager) {
-        const profileState = new globalThis.ProfileStateManager(chrome.storage);
-        await profileState.ensureCredentialBinding(localApiKey);
-      }
-      if (syncApiKey) {
-        await chrome.storage.sync.remove(['apiKey']);
-      }
-
-      return localApiKey;
-    }
-
-    if (!syncApiKey) {
+    const apiKey = localApiKey || syncApiKey;
+    if (!apiKey) {
       return '';
     }
 
-    await chrome.storage.local.set({ apiKey: syncApiKey });
-    if (globalThis.ProfileStateManager) {
-      const profileState = new globalThis.ProfileStateManager(chrome.storage);
-      await profileState.rotateCredentialBinding(syncApiKey);
+    const binding = localSettings.credentialBindingV1;
+    const activeScope = localApiKey ? localSettings.activeProfileV1?.serverScope : undefined;
+    const server = this.validateRedmineUrl(activeScope || syncSettings.redmineUrl);
+    if (server.valid && (!localApiKey || !binding?.serverScope || !binding?.bindingId)) {
+      await chrome.storage.local.set({
+        apiKey,
+        credentialBindingV1: {
+          bindingId: (localApiKey && binding?.bindingId) || globalThis.crypto.randomUUID(),
+          serverScope: server.normalizedUrl
+        }
+      });
+    } else if (!localApiKey) {
+      await chrome.storage.local.set({ apiKey });
     }
-    await chrome.storage.sync.remove(['apiKey']);
-    return syncApiKey;
+    if (syncApiKey) await chrome.storage.sync.remove(['apiKey']);
+    return apiKey;
+  }
+
+  static async saveRedmineConnection(redmineUrl, apiKey) {
+    await this.withCredentialStorage(async () => {
+      const previous = this.normalizeStorageResult(
+        await chrome.storage.local.get(['apiKey', 'credentialBindingV1'])
+      );
+      const binding = previous.credentialBindingV1;
+      if (previous.apiKey !== apiKey || binding?.serverScope !== redmineUrl || !binding.bindingId) {
+        await chrome.storage.local.set({
+          apiKey,
+          credentialBindingV1: {
+            bindingId: globalThis.crypto.randomUUID(),
+            serverScope: redmineUrl
+          }
+        });
+      }
+      await chrome.storage.sync.set({ redmineUrl });
+    });
   }
 
   static normalizeStorageResult(result) {

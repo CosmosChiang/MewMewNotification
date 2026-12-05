@@ -727,5 +727,11 @@
   "connectionRetrying": { "message": "連線失敗，正在重試" },
   "rateLimitWarning": { "message": "請求過於頻繁，稍後將重試" },
   "syncStatusLastSuccess": { "message": "上次成功同步：$1" },
-  "by": { "message": "由" }
+  "by": { "message": "由" },
+  "notificationInboxViews": { "message": "通知收件匣檢視" },
+  "issueWriteVerificationRequired": { "message": "上一次變更可能已儲存在 Redmine。請先到 Redmine 確認議題，再重新載入議題詳細資料後提交。" },
+  "issueWriteRefreshRequired": { "message": "已儲存變更。請先重新載入議題詳細資料，再進行下一次變更。" },
+  "reloadIssueDetails": { "message": "重新載入議題詳細資料" },
+  "allowIssueRetry": { "message": "確認已檢查 Redmine" },
+  "confirmIssueRetryAfterVerification": { "message": "請確認已在 Redmine 檢查議題，且下次只提交仍需套用的變更。" }
 }

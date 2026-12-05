@@ -428,7 +428,7 @@ body {
   cursor: not-allowed;
 }
 
-.advanced-actions-panel {
+.advanced-actions-panel:not([hidden]) {
   grid-column: 1 / -1;
   width: 100%;
   margin-top: 12px;
@@ -616,6 +616,10 @@ body {
   display: inline-block;
 }
 
+.retry-btn[hidden] {
+  display: none;
+}
+
 .retry-btn:hover {
   background: #5a6fd8;
 }
@@ -669,6 +673,12 @@ body {
 
 .content::-webkit-scrollbar-thumb:hover {
   background: #bbb;
+}
+
+.sync-health {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
 }
 
 .sync-health-status {

@@ -40,7 +40,7 @@
     "locale:check": "node tools/validate-locales.js",
     "webstore:copy": "node tools/generate-webstore-copy.js",
     "webstore:screenshots": "node tools/generate-webstore-screenshots.js",
-    "webstore:check": "node tools/validate-webstore-assets.js --media",
+    "webstore:check": "node tools/validate-webstore-assets.js --media && node tools/generate-webstore-copy.js --check",
     "workflow:check": "node validate-workflow.js",
     "openspec:check": "node tools/validate-openspec.js",
     "audit:high": "npm audit --audit-level=high",

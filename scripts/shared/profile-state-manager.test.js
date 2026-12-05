@@ -5,7 +5,8 @@ const {
   ACTIVE_PROFILE_KEY,
   CREDENTIAL_BINDING_KEY,
   PROFILE_MIGRATION_KEY,
-  PROFILE_INDEX_KEY
+  PROFILE_INDEX_KEY,
+  LEGACY_ISOLATED_KEY
 } = require('./profile-state-manager.js');
 
 function createStorage(localSeed = {}, syncSeed = {}) {
@@ -48,12 +49,17 @@ describe('ProfileStateManager', () => {
 
   test('initializes all domains, migrates attributable legacy state, and activates last', async () => {
     const { storage, areas } = createStorage({
-      notificationHistory: [{ id: 'issue-1' }], issueStates: { 1: { updatedOn: 1 } },
+      notificationHistory: [{ id: 'issue-2', url: 'https://other.example/issues/2' }],
+      issueStates: { 1: { updatedOn: 1 } },
       seenNotifications: ['issue-1'], lastSyncTime: '2026-01-01T00:00:00.000Z',
       notificationProjectMetadataCache: { projects: [] }
     }, { readNotifications: ['issue-1'] });
     const manager = new ProfileStateManager(storage, webcrypto);
     const identity = await manager.createProfileIdentity('https://a.example/redmine', 1, 'key-a');
+    const attributable = {
+      id: 'issue-1', profileId: identity.profileId, url: 'https://a.example/redmine/issues/1', read: true
+    };
+    areas.local.notificationHistory.push(attributable);
     await manager.initializeAndActivate(identity);
     expect(areas.local[ACTIVE_PROFILE_KEY].profileId).toBe(identity.profileId);
     await expect(manager.restoreActiveProfile('https://a.example/redmine/')).resolves.toEqual(
@@ -66,6 +72,30 @@ describe('ProfileStateManager', () => {
     }
     expect(areas.local.notificationHistory).toBeUndefined();
     expect(areas.sync.readNotifications).toBeUndefined();
+    await expect(manager.read(identity.profileId, 'history', [])).resolves.toEqual([attributable]);
+    await expect(manager.read(identity.profileId, 'cursor', null)).resolves.toBeNull();
+    expect(areas.local[LEGACY_ISOLATED_KEY]).toMatchObject({
+      notificationHistory: [{ id: 'issue-2', url: 'https://other.example/issues/2' }],
+      lastSyncTime: '2026-01-01T00:00:00.000Z'
+    });
+  });
+
+  test('resumes cleanup after persisting the migration without exposing unassigned history', async () => {
+    const { storage, areas } = createStorage({
+      notificationHistory: [{ id: 'issue-1', url: 'https://other.example/issues/1' }]
+    });
+    storage.sync.remove.mockRejectedValueOnce(new Error('storage unavailable'));
+    const manager = new ProfileStateManager(storage, webcrypto);
+    const identity = await manager.createProfileIdentity('https://a.example/redmine', 1, 'key-a');
+
+    await expect(manager.initializeAndActivate(identity)).rejects.toThrow('storage unavailable');
+    expect(areas.local[PROFILE_MIGRATION_KEY].status).toBe('cleanupPending');
+    expect(areas.local[ACTIVE_PROFILE_KEY]).toBeUndefined();
+
+    await manager.initializeAndActivate(identity);
+    expect(areas.local[PROFILE_MIGRATION_KEY].status).toBe('complete');
+    await expect(manager.read(identity.profileId, 'history', [])).resolves.toEqual([]);
+    expect(areas.local[LEGACY_ISOLATED_KEY].notificationHistory).toHaveLength(1);
   });
 
   test('isolates identical IDs and rejects stale profile reads and writes', async () => {

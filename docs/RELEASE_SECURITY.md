@@ -8,13 +8,13 @@ The restored toolchain has zero production dependencies and only direct developm
 
 ## Required gates
 
-Node 22 and 24 run lint, locale parity, workflow policy, controller-instrumented unit coverage, audit, and strict OpenSpec validation. Node 24 additionally runs the fake Redmine integration layer, packaged unpacked-Chromium smoke test, version check, deterministic allowlist packaging, and ZIP validation.
+Node 22 and 24 run lint, locale parity, workflow policy, controller-instrumented unit coverage, audit, and strict OpenSpec validation. Node 24 additionally runs the fake Redmine integration tests and validates the Chrome Web Store materials after fetching their Git LFS files. CI checks the extension version, builds one ZIP from the explicit allowlist, verifies its checksum, and runs the Chromium smoke test against that ZIP before attestation and upload.
 
 All workflow Actions are pinned to full commit SHAs. Dependabot proposes npm and GitHub Actions updates weekly. Top-level workflow permission is read-only; release write and attestation permissions are scoped to their jobs.
 
 ## Artifact identity
 
-`tools/package-extension.js` is the only packaging implementation. The PowerShell helper delegates to it. `tools/package-allowlist.json` is the versioned source for exact archive entries. Tests, docs, credentials, `node_modules`, workspace metadata, and unexpected files are rejected.
+`tools/package-extension.js` is the only packaging implementation. The PowerShell helper delegates to it. `tools/package-allowlist.json` lists the exact archive entries, including each locale's messages file. Add a new runtime file to the list when the extension needs it in the packaged ZIP.
 
 Release tags must equal `v<manifest version>`, and `package.json` must have the same version. Each ZIP receives a SHA-256 checksum and GitHub build-provenance attestation before the release job publishes it.
 

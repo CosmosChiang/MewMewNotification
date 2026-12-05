@@ -57,9 +57,6 @@ jobs:
           cache: npm
       - run: npm ci --ignore-scripts
       - run: npm run test:integration -- --silent
-      - run: npx playwright install --with-deps chromium
-      - run: npm run package
-      - run: npm run test:smoke
 
   package:
     runs-on: ubuntu-latest
@@ -70,14 +67,27 @@ jobs:
       attestations: write
     steps:
       - uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6
+        with:
+          lfs: true
       - uses: actions/setup-node@48b55a011bda9f5d6aeb4c2d9c7362e8dae4041e # v6
         with:
           node-version: 24.x
           cache: npm
+      - name: Verify extension version
+        env:
+          RELEASE_TAG: ${{ github.ref_type == 'tag' && github.ref_name || '' }}
+        run: npm run version:check
       - run: npm ci --ignore-scripts
-      - run: npm run version:check
+      - run: npm run webstore:check
+      - run: npx playwright install --with-deps chromium
       - run: npm run package
       - run: npm run package:validate
+      - run: npm run test:smoke
+      - name: Attest package provenance
+        if: github.event_name != 'pull_request'
+        uses: actions/attest-build-provenance@0f67c3f4856b2e3261c31976d6725780e5e4c373 # v4.1.1
+        with:
+          subject-path: dist/mewmew-notification-extension.zip
       - name: Upload package
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
@@ -86,11 +96,6 @@ jobs:
             dist/mewmew-notification-extension.zip
             dist/mewmew-notification-extension.zip.sha256
           retention-days: 30
-      - name: Attest package provenance
-        if: github.event_name != 'pull_request'
-        uses: actions/attest-build-provenance@0f67c3f4856b2e3261c31976d6725780e5e4c373 # v4.1.1
-        with:
-          subject-path: dist/mewmew-notification-extension.zip
 
   release:
     runs-on: ubuntu-latest
@@ -116,4 +121,5 @@ jobs:
       - name: Create GitHub release
         env:
           GH_TOKEN: ${{ github.token }}
-        run: gh release create "${{ github.ref_name }}" dist/mewmew-notification-extension.zip dist/mewmew-notification-extension.zip.sha256 --verify-tag --generate-notes
+          RELEASE_TAG: ${{ github.ref_name }}
+        run: gh release create "$RELEASE_TAG" dist/mewmew-notification-extension.zip dist/mewmew-notification-extension.zip.sha256 --verify-tag --generate-notes

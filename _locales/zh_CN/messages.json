@@ -727,5 +727,11 @@
   "connectionRetrying": { "message": "连接失败，正在重试" },
   "rateLimitWarning": { "message": "请求过于频繁，稍后将重试" },
   "syncStatusLastSuccess": { "message": "上次成功同步：$1" },
-  "by": { "message": "由" }
+  "by": { "message": "由" },
+  "notificationInboxViews": { "message": "通知收件箱视图" },
+  "issueWriteVerificationRequired": { "message": "上一次更改可能已保存到 Redmine。请先在 Redmine 确认问题，再重新加载问题详情后提交。" },
+  "issueWriteRefreshRequired": { "message": "已保存更改。请先重新加载问题详情，再进行下一次更改。" },
+  "reloadIssueDetails": { "message": "重新加载问题详情" },
+  "allowIssueRetry": { "message": "确认已检查 Redmine" },
+  "confirmIssueRetryAfterVerification": { "message": "请确认已在 Redmine 检查问题，且下次只提交仍需应用的更改。" }
 }

@@ -12,7 +12,7 @@
       <button id="refreshBtn" class="refresh-btn" type="button" title="Refresh notifications" aria-label="Refresh notifications">
         <span>🔄</span>
       </button>
-      <button id="markAllReadBtn" class="mark-all-read-btn" type="button" title="Mark all as read" aria-label="Mark all as read">
+      <button id="markAllReadBtn" class="mark-all-read-btn" type="button" title="Mark all as read" aria-label="Mark all as read" style="display: none;">
         <span>✓</span>
       </button>
       <button id="settingsBtn" class="settings-btn" type="button" title="Settings" aria-label="Settings">
@@ -22,17 +22,20 @@
   </div>
   
   <div class="content">
-    <div class="inbox-controls" aria-label="Notification inbox views">
-      <div class="inbox-tabs" role="tablist">
+    <div class="inbox-controls">
+      <div id="inboxTabs" class="inbox-tabs" role="tablist" aria-label="Notification inbox views">
         <button id="inboxUnreadTab" class="inbox-tab active" data-view="unread" role="tab" aria-selected="true" aria-controls="notificationsPanel" tabindex="0">Unread</button>
         <button id="inboxReadTab" class="inbox-tab" data-view="read" role="tab" aria-selected="false" aria-controls="notificationsPanel" tabindex="-1">Read</button>
         <button id="inboxAllTab" class="inbox-tab" data-view="all" role="tab" aria-selected="false" aria-controls="notificationsPanel" tabindex="-1">All</button>
       </div>
       <input id="notificationSearch" class="notification-search" type="search" placeholder="Search notifications" aria-label="Search notifications">
-      <button id="clearHistoryBtn" class="clear-history-btn" type="button">Clear history</button>
+      <button id="clearHistoryBtn" class="clear-history-btn" type="button" disabled>Clear history</button>
     </div>
 
-    <div id="syncHealthStatus" class="sync-health-status" role="status" aria-live="polite" aria-atomic="true"></div>
+    <div class="sync-health">
+      <div id="syncHealthStatus" class="sync-health-status" role="status" aria-live="polite" aria-atomic="true"></div>
+      <button id="retryBtn" class="retry-btn" type="button" hidden>Retry</button>
+    </div>
 
     <div id="loadingIndicator" class="loading">
       <div class="spinner"></div>
@@ -51,7 +54,6 @@
     <div id="errorState" class="error-state" role="alert" aria-live="assertive" style="display: none;">
       <div class="error-icon">⚠️</div>
       <p id="errorText">Failed to load notifications</p>
-      <button id="retryBtn" class="retry-btn">Retry</button>
     </div>
   </div>
   

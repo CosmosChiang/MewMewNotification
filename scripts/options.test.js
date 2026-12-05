@@ -102,6 +102,7 @@ function createDocument(elements) {
 function loadBrowserClass(relativePath, exportName) {
   const filePath = path.join(__dirname, relativePath);
   const source = createInstrumenter({ compact: false }).instrumentSync(fs.readFileSync(filePath, 'utf8'), filePath);
+  const i18nSource = fs.readFileSync(path.join(__dirname, 'shared/i18n.js'), 'utf8');
   const sandbox = {
     module: { exports: {} },
     exports: {},
@@ -120,7 +121,7 @@ function loadBrowserClass(relativePath, exportName) {
     __coverage__: global.__coverage__ = global.__coverage__ || {}
   };
 
-  vm.runInNewContext(`${source}\nmodule.exports = ${exportName};`, sandbox, {
+  vm.runInNewContext(`${i18nSource}\nglobalThis.I18nManager = I18nManager;\n${source}\nmodule.exports = ${exportName};`, sandbox, {
     filename: filePath
   });
 
@@ -363,7 +364,11 @@ describe('OptionsManager', () => {
       redmineUrl: 'https://redmine.example.com'
     });
     expect(global.chrome.storage.local.set).toHaveBeenCalledWith({
-      apiKey: 'valid-api-key-123'
+      apiKey: 'valid-api-key-123',
+      credentialBindingV1: {
+        bindingId: expect.any(String),
+        serverScope: 'https://redmine.example.com'
+      }
     });
     expect(elements.redmineStatus.className).toBe('status-message success');
     expect(elements.redmineStatus.textContent).toBe('redmineSettingsSaved');
@@ -529,6 +534,44 @@ describe('OptionsManager', () => {
     }));
   });
 
+  test('preserves project rules when Redmine is unavailable and notification preferences are saved', async () => {
+    manager.settings.redmineUrl = 'https://redmine.example.com';
+    manager.settings.apiKey = 'valid-api-key-123';
+    const rules = { mode: 'include', includeProjectIds: [7], excludeProjectIds: [] };
+    manager.settings.notificationProjectRules = rules;
+    manager.setSelectedNotificationProjectRuleMode('include');
+    global.chrome.runtime.sendMessage.mockRejectedValue(new Error('offline'));
+
+    await manager.loadNotificationProjects();
+    await manager.saveNotificationSettings();
+
+    expect(global.chrome.storage.sync.set).toHaveBeenCalledWith(expect.objectContaining({
+      notificationProjectRules: rules
+    }));
+  });
+
+  test('keeps edits and saved hidden projects when the external project list refreshes', async () => {
+    manager.settings.redmineUrl = 'https://redmine.example.com';
+    manager.settings.apiKey = 'valid-api-key-123';
+    manager.settings.notificationProjectRules = { mode: 'exclude', includeProjectIds: [], excludeProjectIds: [7, 8] };
+    manager.setSelectedNotificationProjectRuleMode('exclude');
+    manager.availableNotificationProjects = [{ id: 7, name: 'One' }, { id: 9, name: 'Two' }];
+    manager.renderNotificationProjectOptions();
+    const [first, second] = elements.notificationProjectSelection.querySelectorAll('.project-checkbox-input');
+    first.checked = false;
+    second.checked = true;
+    global.chrome.runtime.sendMessage.mockResolvedValue({
+      success: true, projects: [{ id: 7, name: 'One' }, { id: 9, name: 'Two' }]
+    });
+
+    await manager.loadNotificationProjects({ forceRefresh: true });
+    await manager.saveNotificationSettings();
+
+    expect(global.chrome.storage.sync.set).toHaveBeenCalledWith(expect.objectContaining({
+      notificationProjectRules: { mode: 'exclude', includeProjectIds: [], excludeProjectIds: [9, 8] }
+    }));
+  });
+
   test('stops connection tests when Redmine URL is invalid', async () => {
     elements.redmineUrl.value = 'invalid-url';
 
@@ -589,7 +632,10 @@ describe('OptionsManager', () => {
 
     await manager.loadSettings();
 
-    expect(global.chrome.storage.local.set).toHaveBeenCalledWith({ apiKey: 'legacy-api-key' });
+    expect(global.chrome.storage.local.set).toHaveBeenCalledWith({
+      apiKey: 'legacy-api-key',
+      credentialBindingV1: { bindingId: expect.any(String), serverScope: 'https://redmine.example.com' }
+    });
     expect(global.chrome.storage.sync.remove).toHaveBeenCalledWith(['apiKey']);
   });
 

@@ -1,8 +1,16 @@
 {
-  "version": 1,
+  "version": 2,
   "files": [
     "LICENSE",
+    "_locales/en/messages.json",
+    "_locales/ja/messages.json",
+    "_locales/zh_CN/messages.json",
+    "_locales/zh_TW/messages.json",
     "background.js",
+    "icons/icon128.png",
+    "icons/icon16.png",
+    "icons/icon32.png",
+    "icons/icon48.png",
     "manifest.json",
     "options.html",
     "popup.html",
@@ -10,11 +18,8 @@
     "scripts/popup.js",
     "scripts/shared/config-manager.js",
     "scripts/shared/i18n.js",
-    "scripts/shared/profile-state-manager.js"
-  ],
-  "directories": [
-    "_locales",
-    "icons",
-    "styles"
+    "scripts/shared/profile-state-manager.js",
+    "styles/options.css",
+    "styles/popup.css"
   ]
 }
