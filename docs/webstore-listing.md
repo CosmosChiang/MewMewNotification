@@ -1,4 +1,4 @@
-# Chrome Web Store Listing 1.5.4
+# Chrome Web Store Listing 1.5.5
 
 > Generated from `source/listing-data.js`. Edit the source and regenerate this file.
 
@@ -21,7 +21,7 @@ MewMewNotification keeps Redmine work visible without making you live in another
 
 ### Release notes
 
-Version 1.5.4 improves notification sync and keeps local API keys tied to their Redmine server. The inbox shows when a reply needs verification before you send it again.
+Version 1.5.5 improves notification sync and keeps local API keys tied to their Redmine server. The inbox shows when a reply needs verification before you send it again.
 
 ### Screenshot captions
 
@@ -50,7 +50,7 @@ MewMewNotification 讓你不必一直停留在 Redmine 分頁，也能掌握工�
 
 ### Release notes
 
-1.5.4 改善通知同步，並將本機 API 金鑰綁定至對應的 Redmine 伺服器。若回覆結果不明，收件匣會提醒你先確認再重送。
+1.5.5 改善通知同步，並將本機 API 金鑰綁定至對應的 Redmine 伺服器。若回覆結果不明，收件匣會提醒你先確認再重送。
 
 ### Screenshot captions
 
@@ -79,7 +79,7 @@ MewMewNotification 让你无需一直停留在 Redmine 页面，也能掌握工�
 
 ### Release notes
 
-1.5.4 改善通知同步，并将本地 API 密钥绑定至对应的 Redmine 服务器。如果回复结果不明确，收件箱会提示先核实再重发。
+1.5.5 改善通知同步，并将本地 API 密钥绑定至对应的 Redmine 服务器。如果回复结果不明确，收件箱会提示先核实再重发。
 
 ### Screenshot captions
 
@@ -108,7 +108,7 @@ MewMewNotification は Redmine のタブを開き続けなくても作業の更�
 
 ### Release notes
 
-1.5.4 では通知の同期を改善し、ローカルの API キーを対応する Redmine サーバーに紐付けました。返信の結果が不明な場合は、再送信の前に確認を促します。
+1.5.5 では通知の同期を改善し、ローカルの API キーを対応する Redmine サーバーに紐付けました。返信の結果が不明な場合は、再送信の前に確認を促します。
 
 ### Screenshot captions
 
