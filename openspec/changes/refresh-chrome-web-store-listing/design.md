@@ -1,6 +1,6 @@
 ## Context
 
-The repository currently keeps ten generated 1280x800 screenshots beside one HTML source that contains Traditional Chinese markup and a partial English override. The public listing remains on 1.4.1, while the current extension and documentation describe 1.5.0 behavior across four locales. Store media and copy need a single reviewable source so localized claims do not drift from runtime behavior.
+At the start of this change, the repository kept ten generated 1280x800 screenshots beside one HTML source that contained Traditional Chinese markup and a partial English override. The public listing was on 1.4.1 and the extension supported four locales in 1.5.0. Store media and copy need a single reviewable source so localized claims do not drift from runtime behavior.
 
 ## Goals / Non-Goals
 
@@ -32,7 +32,7 @@ A Node script will open the local HTML file at a fixed 1280x800 viewport, select
 
 ### Separate listing metadata from rendered screenshot implementation
 
-Localized short descriptions, detailed descriptions, screenshot captions, and release notes will live in a machine-readable JSON source. A generated Markdown preview will make the content easy to review and copy into the Developer Dashboard. Screenshot headline/body copy will be stored in the same locale records so terminology stays aligned.
+`docs/webstore-screenshots/source/listing-data.js` holds localized short descriptions, detailed descriptions, screenshot captions, and release notes. The generated Markdown makes the content easy to review and copy into the Developer Dashboard. Screenshot headlines and supporting copy share those locale records.
 
 ### Treat generated PNGs as committed release assets
 
@@ -61,7 +61,7 @@ Promotional images will use the extension icon, saturated brand colors, and abst
 2. Generate and visually review all twenty screenshots plus the small and marquee promotional images.
 3. Run locale, media, package, OpenSpec, and full test validation.
 4. Upload the four localized listing records and their five matching screenshots in the Developer Dashboard.
-5. Upload the already validated 1.5.0 extension package and complete the privacy/version checklist before submission.
+5. Upload the validated extension package matching the listing version and complete the privacy and version checklist in the [publication runbook](../../../docs/CHROME_WEB_STORE_RELEASE.md) before submission.
 
 Rollback consists of restoring the previous listing copy and screenshot set in the Developer Dashboard; no extension runtime rollback is required.
 

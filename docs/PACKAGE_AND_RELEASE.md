@@ -1,12 +1,18 @@
 # Packaging and Release Runbook
 
-Use Node 24 and install with `npm ci --ignore-scripts`.
+Use Node 24. Install dependencies, hydrate the Git LFS assets, and install the
+Chromium build used by the smoke test.
 
 ```powershell
+npm ci --ignore-scripts
+git lfs pull
+npx playwright install chromium
 npm run quality
+npm run workflow:check
 npm run test:integration -- --silent
 npm run openspec:check
 npm run audit:high
+npm run webstore:check
 npm run package
 npm run package:validate
 npm run test:smoke

@@ -1,113 +1,22 @@
-# 多語言支援指南 (Multi-Language Support Guide)
+# 多語言支援指南
 
-> 本專案支援多語言介面，並可依需求輕鬆擴充。所有語言檔案皆遵循 Chrome 擴充標準格式，並支援動態語言選單。
+本擴充功能內建英文、繁體中文、簡體中文與日文。翻譯檔採用 Chrome 擴充功能的 `messages.json` 格式。
 
-## 新增語言步驟
+## 新增語言
 
-### 建立語言檔案
+以新增法語（`fr`）為例。
 
-在 `_locales/{language_code}/messages.json` 建立新語言資料夾與檔案，例如：
+1. 將 [英文翻譯檔](../_locales/en/messages.json) 複製到 `_locales/fr/messages.json`，翻譯各項 `message`，保留原有鍵名、替換標記和 `placeholders` 定義。語言與地區代碼請沿用 Chrome 的底線格式，例如 `zh_TW`。
+2. 在 [選項頁的語言選單](../options.html) 加入 `<option value="fr">Français</option>`，並在 [`OptionsManager.getAvailableLanguages()`](../scripts/options.js) 的清單加入 `{ code: 'fr', name: 'Français' }`。選項頁會在啟動時驗證清單中各語言的翻譯檔能否載入，並據此建立選單。
+3. 在既有語系與新語系都加入 `language_fr`，將 `message` 設為該語系使用的法語名稱。選項頁會依目前語言顯示這個名稱。若缺少翻譯，會沿用清單中的名稱。
+4. 在 [打包允許清單](../tools/package-allowlist.json) 加入 `_locales/fr/messages.json`，讓產生的 ZIP 包含新語系。
+5. 為新語系補上商店文案與圖片說明 [listing-data.js](webstore-screenshots/source/listing-data.js)，並翻譯截圖中的示例資料 [screenshot-scenes.js](webstore-screenshots/source/screenshot-scenes.js)。
 
-```text
-_locales/
-├── en/
-├── zh_TW/
-├── zh_CN/
-├── ja/
-└── {new_language_code}/
-    └── messages.json
-```
+## 驗證翻譯
 
-### 複製並翻譯內容
+- 執行 `npm run locale:check`，確認所有語系的 JSON 可解析，且鍵名與英文一致。
+- 在 Chrome 載入解壓縮的擴充功能，到選項頁選取並儲存新語言，檢查選項頁、通知收件匣與桌面通知。
+- 重新產生商店文案與截圖，再執行 `npm run webstore:check`。操作步驟見 [Chrome 線上應用程式商店發布指南](CHROME_WEB_STORE_RELEASE.md)。
+- 執行 `npm run package` 與 `npm run package:validate` 驗證打包結果。完整步驟見 [打包與發布指南](PACKAGE_AND_RELEASE.md)。
 
-複製 `en/messages.json` 內容到新語言檔，將所有 `message` 欄位翻譯為目標語言。
-
-### 更新語言選單
-
-在 `options.html` 的 `<select id="languageSelect">` 中新增語言選項：
-
-```html
-<option value="{new_language_code}">{language_display_name}</option>
-```
-
-### 新增語言名稱翻譯
-
-於所有語言檔案中加入新語言的名稱翻譯：
-
-```json
-"language_{new_language_code}": {
-  "message": "{localized_language_name}",
-  "description": "{language_name} language option"
-}
-```
-
-### 程式自動處理
-
-`options.js` 會自動：
-
-- 掃描 `_locales` 目錄，動態生成語言選單
-- 根據當前語言顯示對應語言名稱
-- 若缺少翻譯則顯示原始名稱
-
-## 範例：新增法語 (fr) 支援
-
-1. 建立 `_locales/fr/messages.json`
-2. 複製 `en/messages.json` 並翻譯
-3. 在語言選單加入：
-
-   ```html
-   <option value="fr">Français</option>
-   ```
-
-4. 在所有語言檔案加入：
-
-   ```json
-   "language_fr": {
-     "message": "Français",
-     "description": "French language option"
-   }
-   ```
-
-## 進階：程式化新增語言
-
-可用 `OptionsManager.addLanguageOption('fr', 'Français')` 動態新增語言選項，會自動檢查重複並排序。
-
-## 注意事項
-
-- **語言代碼**：請使用標準語言/地區代碼（如 `en`, `zh_TW`, `fr-CA`）
-- **Manifest**：`manifest.json` 的 `default_locale` 必須正確
-- **完整性**：每個語言檔案都需包含所有翻譯鍵值
-- **測試**：新增語言後請完整測試介面與功能
-
-## 維護建議
-
-- 定期檢查是否有新翻譯鍵值需同步到所有語言
-- 可用自動化工具比對語言檔案結構
-- 建議使用 JSON Linter 或翻譯工具驗證格式
-
-## 最新功能與多語言支援
-
-- 目前內建：繁體中文、簡體中文、日文、英文
-- 支援專案過濾（只顯示分配給我的議題）
-- 支援包含關注的議題選項
-- 30秒連線超時保護
-- API 金鑰僅儲存在本機 extension storage
-- 語言選單與名稱皆可自動化管理
-
-### 專案過濾功能翻譯範例
-
-```json
-"onlyMyProjects": {
-  "message": "只顯示分配給我的議題",    // zh_TW
-  "message": "只显示分配给我的问题",    // zh_CN
-  "message": "自分に割り当てられた課題のみ表示", // ja
-  "message": "Only show issues assigned to me", // en
-  "description": "Only my projects filter option"
-}
-```
-
-## 小技巧
-
-- 語言選單會自動依 manifest 與 _locales 結構生成，無需手動維護清單
-- 建議每次新增語言後，於各語言環境下完整測試
-- 若有新功能，請同步更新所有語言檔案
+`manifest.json` 的 `default_locale` 目前為 `en`。找不到已選取的語系檔時，共用語系載入器會嘗試載入英文。
