@@ -2,29 +2,38 @@
 
 ### 自動化流程概述
 
-CI/CD 會在 `main` 分支的 push、對 `main` 的 Pull Request，以及手動觸發時執行。整體流程包含測試、驗證、擴充功能打包，以及在推送 `v*` tag 時自動建立 GitHub Release。
+CI/CD 會在推送到 `main`、向 `main` 開啟或更新 Pull Request、推送 `v*` tag，以及手動觸發時執行。只有推送符合版本的 `v*` tag 且所有檢查通過後，才會建立 GitHub Release。
 
 ### 工作流程階段
 
+所有使用 Node.js 的階段皆讀取 `.nvmrc`，目前指定 Node.js 26 LTS。
+
 #### 品質檢查 (`quality` job)
 
-- 使用 `.nvmrc` 指定的 Node.js 26 LTS
-- 執行 `npm ci --ignore-scripts`、lint、語系檢查、workflow 驗證、單元測試、`npm run audit:high` 與 OpenSpec 驗證
-- 上傳 `coverage/lcov.info` 到 Codecov（需設定 `CODECOV_TOKEN`）
+- 執行 `npm ci --ignore-scripts`。
+- 執行 lint、語系、workflow、單元測試與覆蓋率、依賴稽核和 OpenSpec 檢查。
+- 設有 `CODECOV_TOKEN` 時，上傳 `coverage/lcov.info` 到 Codecov。
 
-#### 整合測試與打包（`integration`、`package` jobs）
+#### 整合測試 (`integration` job)
 
-- 在 Node.js 26.x 執行模擬 Redmine 整合測試與 Chromium 煙霧測試
-- 在 Node.js 26.x 驗證 `manifest.json` 與套件版本一致
-- 僅將擴充功能執行所需檔案打包成可安裝 ZIP 檔
-- 上傳 build artifact
+- 與品質檢查並行執行 Fake Redmine 整合測試。
+
+#### 打包 (`package` job)
+
+- 品質與整合測試通過後，取回 Git LFS 圖檔，檢查版本及 Chrome Web Store 文案與圖片。
+- 依封裝清單建立擴充功能 ZIP，驗證封裝內容與校驗碼，再針對同一個 ZIP 執行 Chromium smoke test。
+- 通過後上傳 ZIP 與 SHA-256 校驗檔，保留 30 天。
+
+#### 建置溯源證明 (`attest` job)
+
+- 由 push 或手動觸發且打包成功時，為 ZIP 產生 GitHub 建置溯源證明。
 
 #### 發布階段 (`release` job)
 
-- 僅在推送 `v*` tag 時執行
-- 下載 build artifact
-- 讀取 `manifest.json` 版本
-- 使用目前推送的 tag 建立 GitHub Release 並附上 ZIP 檔
+- 在推送 `v*` tag 且打包與溯源證明成功後執行。
+- 下載打包產物。
+- 重新核對 tag、`manifest.json`、`package.json` 的版本，並驗證 ZIP 校驗碼與建置溯源證明。
+- 使用本次推送的 tag 建立 GitHub Release，附上 ZIP 與 SHA-256 校驗檔。
 
 ## 本地測試命令
 
@@ -41,6 +50,9 @@ npm run test:ci
 # 重新產生覆蓋率報告
 npm run test:coverage
 
+# 執行 Fake Redmine 整合測試
+npm run test:integration
+
 # 檢查 high / critical 依賴漏洞
 npm run audit:high
 ```
@@ -52,14 +64,17 @@ npm run audit:high
 - `jest.config.js`：標準測試與覆蓋率設定
 - `jest.ci.config.js`：CI 專用設定
 - `jest.lite.config.js`：較快的本地測試設定
+- `jest.integration.config.js`：Fake Redmine 整合測試設定
 - `test-setup.js`：Chrome API、fetch、alert/confirm 與基本 DOM mock
 
 ### 已覆蓋的模組
 
 - `scripts/shared/config-manager.js`
 - `scripts/shared/i18n.js`
+- `scripts/shared/profile-state-manager.js`
 - `scripts/options.js`
 - `scripts/popup.js`
+- `background.js`
 
 ### 測試策略
 
@@ -70,22 +85,18 @@ npm run audit:high
 
 ## 覆蓋率門檻
 
-- 全域 coverage threshold：`80%`
-- `scripts/shared/config-manager.js`：
-  - branches：`90%`
-  - functions：`100%`
-  - lines：`90%`
-  - statements：`90%`
+| 範圍 | 分支 | 函式 | 行數 | 陳述式 |
+| --- | ---: | ---: | ---: | ---: |
+| 全域 | 50% | 55% | 55% | 55% |
+| `background.js` | 50% | 60% | 55% | 55% |
+| `scripts/options.js` | 35% | 40% | 40% | 40% |
+| `scripts/popup.js` | 40% | 50% | 50% | 50% |
+| `scripts/shared/config-manager.js` | 90% | 100% | 90% | 90% |
 
 ## 依賴安全門檻
 
-- CI 目前以 `npm audit --audit-level=high` 作為阻擋門檻
-- 本次安全收斂已清除 direct 與 high-risk 問題
-- 剩餘 audit 項目為低風險的 Jest / jsdom 工具鏈漏洞
-- 這些低風險項目需要跨 major 升級 Jest / jsdom / `http-proxy-agent`
-  才能完全消除，因此目前先保留並持續追蹤
-- 若未來要完全清空 audit，應優先規劃 Jest 27 -> 30 與
-  jsdom 16 -> 29 的相容性升級
+- CI 使用 `npm run audit:high` 阻擋高風險與嚴重的依賴漏洞。
+- 稽核結果依目前的鎖檔與漏洞資料庫而定。擴充功能的 ZIP 只包含[封裝清單](../tools/package-allowlist.json)列出的檔案。
 
 ## 故障排除
 
