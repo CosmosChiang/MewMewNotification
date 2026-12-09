@@ -5,18 +5,18 @@
 
 ![MewMewNotification Logo](icons/icon128.png)
 
-MewMewNotification is a simple, multi-language Chrome extension that instantly notifies you of Redmine issue updates, with flexible notification management and project filtering features.
+[繁體中文 README](README.md)
+
+MewMewNotification is a multilingual Chrome extension that checks Redmine for issue updates on a schedule and provides a notification inbox and project filtering.
 
 ## Screenshots
 
-Below are screenshots of the main MewMewNotification interfaces:
-
-![Options Page](docs/images/options.png)
-![Popup Window](docs/images/popup.png)
+![Redmine settings with server URL and API key fields and the Test Connection button](docs/images/options.png)
+![Notification inbox with Unread, Read, and All tabs, a search field, and two sample unread updates](docs/images/popup.png)
 
 ## Main Features
 
-- Real-time Redmine issue updates with customizable check interval (1-60 minutes)
+- Periodic checks for Redmine issue updates with a configurable interval from 1 to 60 minutes
 - Desktop notifications and sound alerts, never miss important info
 - 30-second connection timeout protection to prevent hanging connections
 - Secure API key storage in local extension storage only, without cross-device sync
@@ -26,10 +26,9 @@ Below are screenshots of the main MewMewNotification interfaces:
 - Notification inbox with unread, read, and all views plus lightweight search
 - Update digest summaries for status, priority, assignee, and subject changes
 - Expandable **More actions** panel for quick reply, status changes, and assignee updates
-- Project filter: show only issues assigned to you, or include watched issues
+- Issue filters can limit results to issues assigned to you and include issues you watch
 - Notification focus controls: per-project include/exclude rules, change-type filters, quiet hours, and short-window bundling
-- Auto-detect issue updates with intelligent notification management
-- Badge counter for unread notification count
+- The display limit applies to the inbox and unread badge, and each Redmine profile retains up to 100 notifications for searching
 
 ## Installation & Setup
 
@@ -38,14 +37,13 @@ Below are screenshots of the main MewMewNotification interfaces:
 3. Enter your Redmine server URL and API Key in the settings page.
    - API Key can be found in your Redmine account settings page.
    - HTTPS is recommended; if you use HTTP, the extension will still connect but show a red insecure-connection warning.
-4. Set notification check interval, max notification count, language, project filter, etc.
-5. Save settings and click "Test Connection" to verify.
-   - If you upgraded from an older release, save the Redmine settings again once so the extension can request the new per-origin host permission.
+4. Save your Redmine settings and grant access to the server when Chrome prompts you. Use "Test Connection" to verify the URL and API key.
+5. Set and save your check interval, display limit, and project rules in Notifications. Set and save your interface language in Language.
 
 ## Notification Management
 
 - Supports notification inbox management:
-  - **Unread / Read / All views**: Switch between active unread work, read history, and the full retained notification list.
+  - **Unread / Read / All views** let you filter unread, read, or all retained notifications. The display limit applies in each view.
   - **Search**: Filter the selected inbox view by issue id, title, project, or assignee.
   - **Update digest**: Updated issue cards show changed fields when comparable Redmine data is available.
   - **Mark all as read**: Marks all notifications as read, keeps history for later review.
@@ -59,44 +57,42 @@ Below are screenshots of the main MewMewNotification interfaces:
     available.
   - Action availability follows Redmine permissions; if your role cannot perform an
     action, the popup shows a permission warning instead of silently failing.
+  - If the extension cannot confirm an update, check the issue in Redmine, reload the issue details in the popup, and click "Confirm that I checked Redmine". Submit only changes that still need to be applied.
 - Supports notification focus controls:
   - **Project rules**: Notify for all projects, or only the included / excluded project set.
   - **Change-type filters**: Control status, assignee, priority, comment or journal activity, and generic updates separately.
   - **Quiet hours**: Suppress desktop interruptions during a chosen time window while keeping unread state and retained history.
   - **Short-window bundling**: Merge bursty updates for the same issue into one retained notification with an accumulated digest.
 - Manual refresh supported
-- Retry on notification failure and error prompts
+- Sync failures show an error or retry status
+- The extension separates notification history and sync progress by verified Redmine server, account, and local credentials. [Redmine profile state isolation](docs/PROFILE_STATE_SECURITY.md)
 
 ## Multi-Language Support
 
 - Built-in: Traditional Chinese, Simplified Chinese, Japanese, English
-- Easily add new languages via [Multi-Language Support Guide](docs/LANGUAGE_GUIDE.md)
-- Language menu auto-generated from manifest and _locales folder
+- Add new languages via the [Multi-Language Support Guide](docs/LANGUAGE_GUIDE.en.md)
+- Options loads the registered locales and translates the menu names into the current language
 
 ## Developer Installation & Packaging
 
 1. Download or fork this repository.
-2. Run `npm install` in the project root (if package.json is present).
+2. Use Node.js 26 LTS as specified in `.nvmrc`. If you use nvm, run `nvm install` or `nvm use` from the project root, then run `npm ci --ignore-scripts`.
 3. For development, load the extension as unpacked:
    - Go to chrome://extensions/
    - Enable "Developer mode"
    - Click "Load unpacked" and select the project folder
 4. After making changes, simply refresh the extension.
-5. To package for release:
-    - Run `.\tools\package-extension.ps1` in PowerShell
-    - It creates `dist\mewmew-notification-extension.zip` containing only the files required by the Chrome extension
-    - Upload to Chrome Web Store or distribute manually
+5. Run `npm run package` to create `dist/mewmew-notification-extension.zip` and its `.sha256` checksum file, then run `npm run package:validate` to validate the ZIP. See the [Packaging and Release Runbook](docs/PACKAGE_AND_RELEASE.md).
 
 ## Testing & CI/CD
 
-- `npm test`: run the full Jest suite and generate a coverage report
+- `npm test` runs the Jest unit tests and generates a coverage report
 - `npm run test:local`: run the faster local test flow
 - `npm run test:ci`: run the CI-aligned test suite
 - `npm run test:coverage`: regenerate the coverage report
 - `npm run audit:high`: fail on high / critical dependency vulnerabilities
-- The development tools require Node.js 26 LTS. If you use nvm, run `nvm install` or `nvm use` from the project root
-- GitHub Actions uses the same Node.js version for quality checks (including `npm run audit:high`), integration tests, packaging, and release verification
-- Pushing a `v*` tag creates a GitHub Release with the packaged ZIP attached
+- On pushes to `main` and PRs targeting `main`, GitHub Actions uses the Node.js version in `.nvmrc` for quality checks, dependency audits, and integration tests. After those pass, it validates store assets, builds the ZIP, and smoke-tests it in Chromium
+- Pushing a `v*` tag that matches the extension version creates a GitHub Release with the ZIP and checksum after all checks pass
 - See the [CI/CD Testing Guide](docs/CI_TESTING_GUIDE.md) for the full workflow details
 
 ## How to Contribute
@@ -115,7 +111,7 @@ A: Log in to Redmine, click "My Account" in the top right, and find the API Key 
 ### Q: Why am I not receiving notifications?
 
 A: Check that your Redmine URL and API Key are correct, and that the extension has host access for the configured Redmine origin. You can click "Test Connection" to verify your settings.
-If you upgraded from an older release, open Options and save the Redmine settings again.
+If Chrome needs to grant host access again, open Options and save the Redmine settings.
 
 If notification focus controls are enabled, also check that:
 
@@ -125,7 +121,7 @@ If notification focus controls are enabled, also check that:
 
 ### Q: How do I only see issues assigned to me?
 
-A: Enable "Show only issues assigned to me" in the Notifications tab of the settings page.
+A: Enable "Only show issues assigned to me" in the Notifications tab of the settings page.
 
 ### Q: How do I include issues I'm watching?
 
@@ -139,7 +135,7 @@ control will stay disabled and show a permission warning.
 
 ### Q: How do I add a new language?
 
-A: See the [Multi-Language Support Guide](docs/LANGUAGE_GUIDE.md).
+A: See the [Multi-Language Support Guide](docs/LANGUAGE_GUIDE.en.md).
 
 ### Q: Why does connection timeout?
 

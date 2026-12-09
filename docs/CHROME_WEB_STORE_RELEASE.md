@@ -4,9 +4,13 @@ The localized Chrome Web Store source is `docs/webstore-screenshots/source/listi
 
 ## Regenerate and review
 
-Fetch the committed PNG files with `git lfs pull` before validating a fresh checkout. To regenerate the copy and media for a listing update, run the following commands.
+Use Node.js 26 LTS as specified in `.nvmrc`, and Git LFS. To regenerate and validate the copy and media for a
+listing update from a fresh checkout, run the following commands.
 
 ```powershell
+npm ci --ignore-scripts
+git lfs pull
+npx playwright install chromium
 npm run webstore:copy
 npm run webstore:screenshots
 npm run webstore:check
@@ -17,7 +21,7 @@ Review `docs/webstore-listing.md` and all five PNG files for each locale under `
 ## Upload checklist
 
 - [ ] Developer Dashboard package version matches `manifest.json`, `package.json`, and the localized listing source.
-- [ ] Upload `dist/mewmew-notification-extension.zip` only after `npm run package:validate` succeeds.
+- [ ] Build with `npm run package` and validate with `npm run package:validate` before uploading `dist/mewmew-notification-extension.zip`.
 - [ ] Short description, detailed description, release notes, and five captions are copied from the matching locale section in `docs/webstore-listing.md`.
 - [ ] Five screenshots named `mewmewnotification-webstore-<locale>-1.png` through `-5.png` are uploaded to the matching localized listing.
 - [ ] `mewmewnotification-promo-small.png` is uploaded as the required small promotional image.
@@ -41,7 +45,7 @@ npm run webstore:check
 npm run package:validate
 npm run lint
 npm test -- --detectOpenHandles --silent
-openspec validate "refresh-chrome-web-store-listing" --type change --strict
+npm run openspec:check
 ```
 
 Chrome Web Store submission and review remain manual external steps.

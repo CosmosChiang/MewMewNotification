@@ -1,3 +1,4 @@
+const fs = require('node:fs');
 const path = require('node:path');
 const { pathToFileURL } = require('node:url');
 const { chromium } = require('playwright');
@@ -13,7 +14,15 @@ const data = require('../docs/webstore-screenshots/source/listing-data.js');
 
   try {
     const page = await browser.newPage({ viewport: { width: 1280, height: 800 }, deviceScaleFactor: 1 });
-    for (const locale of Object.keys(data.locales)) {
+    const locales = Object.keys(data.locales);
+    const messages = Object.fromEntries(locales.map(locale => {
+      const file = path.join(root, '_locales', locale, 'messages.json');
+      return [locale, JSON.parse(fs.readFileSync(file, 'utf8'))];
+    }));
+    await page.addInitScript(localizedMessages => {
+      window.__STORE_MESSAGES__ = localizedMessages;
+    }, messages);
+    for (const locale of locales) {
       for (let scene = 1; scene <= 5; scene += 1) {
         await page.goto(`${pathToFileURL(screenshotSource)}?locale=${encodeURIComponent(locale)}&scene=${scene}`, { waitUntil: 'load' });
         await page.waitForFunction(() => window.__STORE_READY__ === true);

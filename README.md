@@ -7,16 +7,16 @@
 
 [English README](README.en.md)
 
-MewMewNotification 是一款簡單易用、支援多語言的 Chrome 擴充功能，能即時通知你 Redmine 上的議題更新，並提供彈性通知管理與專案過濾功能。
+MewMewNotification 是一款支援多語言的 Chrome 擴充功能，會定期檢查 Redmine 議題更新，並提供通知收件匣與專案過濾功能。
 
 ## 螢幕截圖範例
 
-![設定頁面](docs/images/options.png)
-![通知彈窗](docs/images/popup.png)
+![英文 Redmine 設定頁面，顯示伺服器網址、API 金鑰欄位與測試連線按鈕](docs/images/options.png)
+![英文通知收件匣，顯示未讀、已讀、全部分頁、搜尋欄位與兩筆未讀範例](docs/images/popup.png)
 
 ## 主要功能
 
-- 即時檢查 Redmine 議題更新，支援自訂檢查間隔（1分鐘-60分鐘）
+- 定期檢查 Redmine 議題更新，檢查間隔可設為 1 至 60 分鐘
 - 桌面通知與聲音提示，重要訊息不漏接
 - 30秒連線超時保護，避免連線卡住
 - API 金鑰僅安全儲存於瀏覽器本機 extension storage，不跨裝置同步
@@ -26,10 +26,9 @@ MewMewNotification 是一款簡單易用、支援多語言的 Chrome 擴充功�
 - 通知收件匣支援未讀、已讀、全部檢視與輕量搜尋
 - 議題更新摘要可顯示狀態、優先權、指派人員與主旨變更
 - 支援展開「更多操作」面板，可直接快速回覆、變更狀態與指派人員
-- 專案過濾：可選擇只顯示分配給自己的議題，或包含關注的議題
+- 議題篩選可只顯示分配給自己的議題，並可納入關注的議題
 - 通知聚焦控制：支援專案納入/排除規則、變更類型篩選、安靜時段與短時間通知合併
-- 自動偵測議題更新，智慧通知管理
-- 徽章計數器顯示未讀通知數量
+- 收件匣與未讀徽章套用顯示數量上限，每個 Redmine 連線設定最多保留 100 筆歷史供搜尋
 
 ## 安裝與設定
 
@@ -38,14 +37,13 @@ MewMewNotification 是一款簡單易用、支援多語言的 Chrome 擴充功�
 3. 在設定頁面輸入你的 Redmine 伺服器網址（Redmine URL）及 API 金鑰（API Key）。
    - API 金鑰可於 Redmine 個人帳號設定頁面取得。
    - 建議使用 HTTPS；若使用 HTTP，擴充功能會允許連線，但會顯示紅色的不安全連線警告。
-4. 設定通知檢查間隔、最大通知數量、語言、專案過濾等偏好。
-5. 儲存設定並可點擊「測試連線」確認設定正確。
-   - 如果你是從舊版升級，第一次更新後請重新儲存 Redmine 設定，以授予新的每站點主機存取權限。
+4. 儲存 Redmine 設定，並依 Chrome 提示授予該伺服器的主機存取權限。可點擊「測試連線」確認網址與 API 金鑰。
+5. 在「通知」與「語言」分頁調整並分別儲存通知檢查間隔、最大顯示數量、專案規則與語言等偏好。
 
 ## 通知管理
 
 - 支援通知收件匣管理：
-  - **未讀 / 已讀 / 全部檢視**：可在目前未讀工作、已讀歷史與完整保留通知之間切換。
+  - **未讀 / 已讀 / 全部檢視**可分別篩選未讀、已讀或所有保留通知，各檢視皆套用顯示上限。
   - **搜尋**：可依議題 ID、標題、專案或指派人員篩選目前檢視。
   - **更新摘要**：當 Redmine 回傳可比較資料時，更新過的議題卡片會顯示變更欄位。
   - **全部標記為已讀**：僅將所有通知設為已讀，保留通知紀錄，方便日後查閱。
@@ -57,44 +55,42 @@ MewMewNotification 是一款簡單易用、支援多語言的 Chrome 擴充功�
   - **變更指派人員**：若有可指派使用者，可直接在 popup 中完成改派。
   - 操作可用性會跟隨 Redmine 權限；若角色沒有權限，介面會明確顯示提示，而不
     是靜默失敗。
+  - 如果擴充功能無法確認變更是否成功，請先在 Redmine 核對議題，再於彈窗重新載入議題詳細資料並點擊「確認已檢查 Redmine」。僅提交尚未套用的變更。
 - 支援通知聚焦控制：
   - **專案規則**：可選擇所有專案皆通知，或只通知納入/排除後的專案。
   - **變更類型篩選**：可分別控制狀態、指派人員、優先權、留言/日誌活動與一般更新是否要出現。
   - **安靜時段**：在指定時段抑制桌面通知，但保留未讀與通知歷史，稍後可回來集中處理。
   - **短時間通知合併**：同一議題在短時間內連續更新時，會合併成單一保留通知並累積摘要。
 - 可手動重新整理通知
-- 支援通知失敗重試與錯誤提示
+- 同步失敗時會顯示錯誤或重試狀態
+- 擴充功能以驗證過的 Redmine 伺服器、帳號與本機憑證區隔通知歷史和同步進度。[Redmine 連線資料隔離](docs/PROFILE_STATE_SECURITY.md)
 
 ## 多語言支援
 
 - 內建繁體中文、簡體中文、日文、英文
 - 可依照[多語言支援指南](docs/LANGUAGE_GUIDE.md)自訂新增語言
-- 語言選單自動依 manifest 與 _locales 資料夾動態生成
+- 選項頁會載入已登錄的語系，並依目前語言翻譯選單中的語言名稱
 
 ## 開發者安裝與打包流程
 
 1. 下載或 fork 本專案原始碼。
-2. 於專案根目錄執行 `npm install` 安裝依賴（如有 package.json）。
+2. 使用 `.nvmrc` 指定的 Node.js 26 LTS。使用 nvm 時可在專案根目錄執行 `nvm install` 或 `nvm use`，再執行 `npm ci --ignore-scripts`。
 3. 開發時可直接在 Chrome 擴充功能頁面載入「未封裝」模式：
    - 進入 chrome://extensions/
    - 開啟「開發人員模式」
    - 點擊「載入已解壓縮的擴充功能」，選擇本專案資料夾
 4. 修改程式後可直接重新整理擴充功能。
-5. 打包發佈：
-    - 在 PowerShell 執行 `.\tools\package-extension.ps1`
-    - 會產生 `dist\mewmew-notification-extension.zip`，內容僅包含 Chrome 擴充功能執行所需檔案
-    - 上傳至 Chrome Web Store 或手動分發
+5. 執行 `npm run package` 產生 `dist/mewmew-notification-extension.zip` 與對應的 `.sha256` 校驗檔，再執行 `npm run package:validate` 驗證 ZIP。完整流程見[打包與發布指南](docs/PACKAGE_AND_RELEASE.md)。
 
 ## 測試與 CI/CD
 
-- `npm test`：執行完整 Jest 測試並輸出覆蓋率報告
+- `npm test` 執行 Jest 單元測試並輸出覆蓋率報告
 - `npm run test:local`：執行較快的本地測試流程
 - `npm run test:ci`：模擬 CI 環境執行測試
 - `npm run test:coverage`：重新產生覆蓋率報告
 - `npm run audit:high`：檢查 high / critical 依賴漏洞
-- 開發工具需要 Node.js 26 LTS。使用 nvm 時可在專案根目錄執行 `nvm install` 或 `nvm use`
-- GitHub Actions 使用同一個 Node.js 版本執行品質檢查（包含 `npm run audit:high`）、整合測試、打包與發佈驗證
-- 推送 `v*` tag 時，GitHub Actions 會建立 GitHub Release 並附上打包 ZIP
+- GitHub Actions 會在推送至 `main` 或建立以 `main` 為目標的 PR 時，使用 `.nvmrc` 指定的版本執行品質檢查、依賴稽核與整合測試。通過後驗證商店素材並打包，再以 Chromium 測試該 ZIP
+- 推送符合擴充功能版本的 `v*` tag 且所有檢查通過後，GitHub Actions 會建立 GitHub Release 並附上 ZIP 與校驗檔
 - 更完整的流程說明請參考 [CI/CD 測試流程說明](docs/CI_TESTING_GUIDE.md)
 
 ## 如何貢獻程式碼
@@ -123,7 +119,7 @@ A: 登入 Redmine，點選右上角「我的帳號」，即可在頁面下方找
 ### Q: 為什麼沒有收到通知？
 
 A: 請確認 Redmine URL 與 API Key 是否正確，且瀏覽器已授予該 Redmine 伺服器的主機存取權限。可點擊「測試連線」確認設定。
-如果是從舊版升級，也請到選項頁重新儲存一次 Redmine 設定。
+若 Chrome 要求重新授予主機存取權限，請在選項頁重新儲存 Redmine 設定。
 
 若你已啟用通知聚焦控制，也請一併確認：
 

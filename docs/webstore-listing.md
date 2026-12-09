@@ -1,6 +1,6 @@
 # Chrome Web Store Listing 1.5.5
 
-> Generated from `source/listing-data.js`. Edit the source and regenerate this file.
+> Edit the source and run `npm run webstore:copy` to regenerate this file. [Listing source](webstore-screenshots/source/listing-data.js)
 
 ## English (en)
 
@@ -15,13 +15,13 @@ MewMewNotification keeps Redmine work visible without making you live in another
 • Change digests for subject, status, priority, and assignee updates
 • Quick reply, status changes, assignee updates, and Markdown preview
 • Quiet hours, short-window bundling, project filters, and flexible check intervals
-• Safe desktop actions: open the validated issue or mark the retained notification read when supported
-• API keys stay in local extension storage and are never synchronized across devices
+• On supported platforms, single-issue desktop alerts let you open the issue or mark the inbox notification as read
+• API keys stay in local extension storage and are tied to the configured Redmine server
 • English, Traditional Chinese, Simplified Chinese, and Japanese interfaces
 
 ### Release notes
 
-Version 1.5.5 improves notification sync and keeps local API keys tied to their Redmine server. The inbox shows when a reply needs verification before you send it again.
+Version 1.5.5 improves recovery after interrupted notification sync and keeps inbox history and read state separate for each verified Redmine connection. If a reply has an uncertain result, the inbox asks you to check the issue in Redmine before resending.
 
 ### Screenshot captions
 
@@ -29,7 +29,7 @@ Version 1.5.5 improves notification sync and keeps local API keys tied to their 
 2. Issue cards summarize important Redmine field changes.
 3. Quick reply and issue actions directly in the extension popup.
 4. Notification focus controls reduce noise while retaining updates.
-5. Secure local credentials and platform-dependent desktop notification actions.
+5. A single-issue desktop notification with platform-dependent Open issue and Mark as read buttons.
 
 ## 繁體中文 (zh_TW)
 
@@ -44,13 +44,13 @@ MewMewNotification 讓你不必一直停留在 Redmine 分頁，也能掌握工�
 • 顯示主旨、狀態、優先度與負責人差異的變更摘要
 • 快速回覆、變更狀態、改派負責人與 Markdown 預覽
 • 安靜時段、短時間通知合併、專案篩選與彈性檢查間隔
-• 安全桌面操作：在平台支援時開啟已驗證 issue，或標記本機通知為已讀
-• API key 僅保存在擴充功能本機儲存空間，不會跨裝置同步
+• 平台支援時，可從單筆桌面通知開啟議題，或將收件匣中的通知標記為已讀
+• API 金鑰僅保存在擴充功能的本機儲存空間，並綁定至設定的 Redmine 伺服器
 • 支援英文、繁體中文、簡體中文與日文介面
 
 ### Release notes
 
-1.5.5 改善通知同步，並將本機 API 金鑰綁定至對應的 Redmine 伺服器。若回覆結果不明，收件匣會提醒你先確認再重送。
+1.5.5 改善通知同步中斷後的恢復流程，並為每個已驗證的 Redmine 連線分開保存收件匣歷史及已讀狀態。若回覆結果不明，收件匣會請你先到 Redmine 核對議題，再決定是否重送。
 
 ### Screenshot captions
 
@@ -58,7 +58,7 @@ MewMewNotification 讓你不必一直停留在 Redmine 分頁，也能掌握工�
 2. Issue 卡片集中顯示重要 Redmine 欄位變更。
 3. 直接在擴充功能 Popup 快速回覆及處理 issue。
 4. 通知專注控制降低干擾，同時保留重要更新。
-5. 本機憑證與依平台支援的安全桌面通知操作。
+5. 單筆桌面通知示例，開啟議題和標記為已讀按鈕依平台支援而定。
 
 ## 简体中文 (zh_CN)
 
@@ -73,13 +73,13 @@ MewMewNotification 让你无需一直停留在 Redmine 页面，也能掌握工�
 • 显示主题、状态、优先级和负责人差异的变更摘要
 • 快速回复、变更状态、改派负责人和 Markdown 预览
 • 勿扰时段、短时间通知合并、项目筛选和灵活检查间隔
-• 安全桌面操作：平台支持时打开已验证的问题，或将本地通知标记为已读
-• API 密钥仅保存在扩展程序本地存储中，不会跨设备同步
+• 平台支持时，可从单条桌面通知打开问题，或将收件箱中的通知标记为已读
+• API 密钥仅保存在扩展程序的本地存储中，并绑定到已配置的 Redmine 服务器
 • 支持英语、繁体中文、简体中文和日语界面
 
 ### Release notes
 
-1.5.5 改善通知同步，并将本地 API 密钥绑定至对应的 Redmine 服务器。如果回复结果不明确，收件箱会提示先核实再重发。
+1.5.5 改进了通知同步中断后的恢复流程，并为每个已验证的 Redmine 连接单独保存收件箱历史和已读状态。如果回复结果不明确，收件箱会提示你先到 Redmine 核实问题，再决定是否重发。
 
 ### Screenshot captions
 
@@ -87,7 +87,7 @@ MewMewNotification 让你无需一直停留在 Redmine 页面，也能掌握工�
 2. 问题卡片集中显示重要 Redmine 字段变更。
 3. 直接在扩展程序弹窗中快速回复并处理问题。
 4. 通知专注控制减少干扰，同时保留重要更新。
-5. 本地凭据和依平台支持的安全桌面通知操作。
+5. 单条桌面通知示例，打开问题和标记为已读按钮视平台支持而定。
 
 ## 日本語 (ja)
 
@@ -102,13 +102,13 @@ MewMewNotification は Redmine のタブを開き続けなくても作業の更�
 • 件名、ステータス、優先度、担当者の変更ダイジェスト
 • クイック返信、ステータス変更、担当者変更、Markdown プレビュー
 • 通知しない時間帯、短時間の更新統合、プロジェクト絞り込み、柔軟な確認間隔
-• 安全なデスクトップ操作：対応環境では検証済みチケットを開くか、ローカル通知を既読化
-• API キーは拡張機能のローカルストレージだけに保存され、端末間で同期されません
+• 対応環境では、単一チケットのデスクトップ通知からチケットを開いたり、受信トレイの通知を既読にしたりできます
+• API キーは拡張機能のローカルストレージにのみ保存され、設定した Redmine サーバーに紐付きます
 • 英語、繁体字中国語、簡体字中国語、日本語に対応
 
 ### Release notes
 
-1.5.5 では通知の同期を改善し、ローカルの API キーを対応する Redmine サーバーに紐付けました。返信の結果が不明な場合は、再送信の前に確認を促します。
+1.5.5 では通知の同期が中断した際の復旧を改善し、確認済みの Redmine 接続ごとに受信トレイの履歴と既読状態を分けて保存します。返信結果が不明な場合は、再送信の前に Redmine でチケットを確認するよう受信トレイに表示します。
 
 ### Screenshot captions
 
@@ -116,4 +116,4 @@ MewMewNotification は Redmine のタブを開き続けなくても作業の更�
 2. Redmine の重要なフィールド変更をチケットカードに表示。
 3. 拡張機能のポップアップから返信や課題操作を実行。
 4. 重要な更新を残しながら通知による割り込みを軽減。
-5. ローカル認証情報と環境対応時の安全なデスクトップ通知操作。
+5. 単一チケットのデスクトップ通知例。チケットを開くボタンと既読ボタンは対応環境で表示されます。
