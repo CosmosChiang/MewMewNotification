@@ -1,6 +1,6 @@
 # Packaging and Release Runbook
 
-Use Node 24 and install with `npm ci --ignore-scripts`.
+Use Node.js 26 LTS and install with `npm ci --ignore-scripts`.
 
 ```powershell
 npm run quality

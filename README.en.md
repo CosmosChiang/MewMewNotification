@@ -94,8 +94,8 @@ Below are screenshots of the main MewMewNotification interfaces:
 - `npm run test:ci`: run the CI-aligned test suite
 - `npm run test:coverage`: regenerate the coverage report
 - `npm run audit:high`: fail on high / critical dependency vulnerabilities
-- GitHub Actions runs multi-version Node.js tests, validation, and extension packaging for pushes to `main` and PRs targeting `main`
-- GitHub Actions runs `npm run audit:high` in the Node.js `20.x` job to block high-severity dependency issues
+- The development tools require Node.js 26 LTS. If you use nvm, run `nvm install` or `nvm use` from the project root
+- GitHub Actions uses the same Node.js version for quality checks (including `npm run audit:high`), integration tests, packaging, and release verification
 - Pushing a `v*` tag creates a GitHub Release with the packaged ZIP attached
 - See the [CI/CD Testing Guide](docs/CI_TESTING_GUIDE.md) for the full workflow details
 

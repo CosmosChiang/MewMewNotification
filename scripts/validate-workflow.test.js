@@ -21,3 +21,10 @@ test('requires the audit as an active step in the quality job', () => {
   workflow.jobs.package.steps.push({ run: 'npm run audit:high' });
   expect(() => validateWorkflow(workflow)).toThrow('Missing CI gate in quality: npm run audit:high');
 });
+
+test('rejects a Node version that overrides the shared version file', () => {
+  const workflow = readWorkflow();
+  const setupNode = workflow.jobs.release.steps.find(step => step.uses?.startsWith('actions/setup-node@'));
+  setupNode.with['node-version'] = '24.x';
+  expect(() => validateWorkflow(workflow)).toThrow('release must read its Node version from .nvmrc');
+});
