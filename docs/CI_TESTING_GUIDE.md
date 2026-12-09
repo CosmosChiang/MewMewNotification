@@ -6,19 +6,16 @@ CI/CD 會在 `main` 分支的 push、對 `main` 的 Pull Request，以及手動�
 
 ### 工作流程階段
 
-#### 測試階段 (`test` job)
+#### 品質檢查 (`quality` job)
 
-- 使用 Node.js `18.x` 與 `20.x` matrix
-- 執行 `npm ci`
-- 僅在 Node.js `20.x` 執行 `npm run audit:high`
-- 執行 `npm run test:ci`
-- 僅在 Node.js `20.x` 上傳 `coverage/lcov.info` 到 Codecov
+- 使用 `.nvmrc` 指定的 Node.js 26 LTS
+- 執行 `npm ci --ignore-scripts`、lint、語系檢查、workflow 驗證、單元測試、`npm run audit:high` 與 OpenSpec 驗證
+- 上傳 `coverage/lcov.info` 到 Codecov（需設定 `CODECOV_TOKEN`）
 
-#### 建構與打包階段 (`build` job)
+#### 整合測試與打包（`integration`、`package` jobs）
 
-- 驗證 workflow helper：`node validate-workflow.js`
-- 執行 `npm run build`（目前為 Chrome extension 專案的 no-op build hook）
-- 驗證 `manifest.json`
+- 在 Node.js 26.x 執行模擬 Redmine 整合測試與 Chromium 煙霧測試
+- 在 Node.js 26.x 驗證 `manifest.json` 與套件版本一致
 - 僅將擴充功能執行所需檔案打包成可安裝 ZIP 檔
 - 上傳 build artifact
 

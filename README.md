@@ -92,8 +92,8 @@ MewMewNotification 是一款簡單易用、支援多語言的 Chrome 擴充功�
 - `npm run test:ci`：模擬 CI 環境執行測試
 - `npm run test:coverage`：重新產生覆蓋率報告
 - `npm run audit:high`：檢查 high / critical 依賴漏洞
-- GitHub Actions 會在 `main` 的 push 與對 `main` 的 PR 上執行多 Node 版本測試、驗證與擴充功能打包
-- GitHub Actions 會在 Node.js `20.x` job 執行 `npm run audit:high`，阻擋高風險依賴漏洞
+- 開發工具需要 Node.js 26 LTS。使用 nvm 時可在專案根目錄執行 `nvm install` 或 `nvm use`
+- GitHub Actions 使用同一個 Node.js 版本執行品質檢查（包含 `npm run audit:high`）、整合測試、打包與發佈驗證
 - 推送 `v*` tag 時，GitHub Actions 會建立 GitHub Release 並附上打包 ZIP
 - 更完整的流程說明請參考 [CI/CD 測試流程說明](docs/CI_TESTING_GUIDE.md)
 

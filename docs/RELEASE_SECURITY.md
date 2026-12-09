@@ -8,7 +8,7 @@ The restored toolchain has zero production dependencies and only direct developm
 
 ## Required gates
 
-Node 22 and 24 run lint, locale parity, workflow policy, controller-instrumented unit coverage, audit, and strict OpenSpec validation. Node 24 additionally runs the fake Redmine integration tests and validates the Chrome Web Store materials after fetching their Git LFS files. CI checks the extension version, builds one ZIP from the explicit allowlist, verifies its checksum, and runs the Chromium smoke test against that ZIP before attestation and upload.
+CI uses the Node.js 26 LTS version specified in `.nvmrc` for lint, locale parity, workflow policy, controller-instrumented unit coverage, audit, strict OpenSpec validation, and fake Redmine integration tests. It also validates the Chrome Web Store materials after fetching their Git LFS files. CI checks the extension version, builds one ZIP from the explicit allowlist, verifies its checksum, and runs the Chromium smoke test against that ZIP before upload and attestation.
 
 All workflow Actions are pinned to full commit SHAs. Dependabot proposes npm and GitHub Actions updates weekly. Top-level workflow permission is read-only; release write and attestation permissions are scoped to their jobs.
 

@@ -12,12 +12,12 @@
 
 **執行內容**:
 
-- 多 Node.js 版本測試 (18.x, 20.x)
-- 安裝依賴 (`npm ci`)
+- 使用 `.nvmrc` 指定的 Node.js 26 LTS 執行品質檢查
+- 安裝依賴 (`npm ci --ignore-scripts`)
 - 程式碼檢查 (ESLint, 如果配置)
 - 執行單元測試 (`npm test`)
 - 生成測試覆蓋率報告
-- 上傳覆蓋率到 Codecov
+- 上傳覆蓋率到 Codecov（需設定 `CODECOV_TOKEN`）
 
 ### 建構階段 (Build Job)
 
@@ -25,7 +25,7 @@
 
 **執行內容**:
 
-- 建構擴充功能
+- 使用 Node.js 26.x 執行整合測試、Chromium 煙霧測試與擴充功能打包
 - 驗證 `manifest.json` 格式
 - 封裝成 ZIP 檔案
 - 上傳建構產物 (保存 30 天)
