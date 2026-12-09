@@ -7,6 +7,7 @@ module.exports = {
   collectCoverage: true,
   collectCoverageFrom: [
     'background.js',
+    'scripts/background/**/*.js',
     'scripts/options.js',
     'scripts/popup.js',
     'scripts/shared/**/*.js',
@@ -21,7 +22,7 @@ module.exports = {
       lines: 55,
       statements: 55
     },
-    'background.js': { branches: 50, functions: 60, lines: 55, statements: 55 },
+    'scripts/background/': { branches: 50, functions: 60, lines: 55, statements: 55 },
     'scripts/options.js': { branches: 35, functions: 40, lines: 40, statements: 40 },
     'scripts/popup.js': { branches: 40, functions: 50, lines: 50, statements: 50 },
     'scripts/shared/config-manager.js': {
