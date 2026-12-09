@@ -92,7 +92,9 @@ function loadBackgroundModule(chromeMock) {
   global.chrome = chromeMock;
 
   const filePath = path.join(__dirname, '..', 'background.js');
-  const source = createInstrumenter({ compact: false }).instrumentSync(fs.readFileSync(filePath, 'utf8'), filePath);
+  const instrument = file => createInstrumenter({ compact: false })
+    .instrumentSync(fs.readFileSync(file, 'utf8'), file);
+  const source = instrument(filePath);
   const i18nSource = fs.readFileSync(path.join(__dirname, 'shared/i18n.js'), 'utf8');
   const sandbox = {
     module: { exports: {} },
@@ -120,7 +122,12 @@ function loadBackgroundModule(chromeMock) {
         }
       })
     }),
-    importScripts: jest.fn(),
+    importScripts: (...files) => {
+      for (const file of files.filter(file => file.startsWith('scripts/background/'))) {
+        const modulePath = path.join(__dirname, '..', file);
+        vm.runInContext(instrument(modulePath), context, { filename: modulePath });
+      }
+    },
     chrome: chromeMock,
     ConfigManager,
     globalThis: {
@@ -129,9 +136,10 @@ function loadBackgroundModule(chromeMock) {
     __coverage__: global.__coverage__ = global.__coverage__ || {}
   };
 
-  vm.runInNewContext(
+  const context = vm.createContext(sandbox);
+  vm.runInContext(
     `${i18nSource}\nglobalThis.I18nManager = I18nManager;\n${source}\nmodule.exports = { NotificationManager, RedmineAPI, HOST_PERMISSION_RECOVERY_NOTIFICATION_ID, ensurePeriodicAlarm, notificationManager, ALARM_NAME, RETRY_ALARM_NAME, RETRY_METADATA_KEY };`,
-    sandbox,
+    context,
     { filename: filePath }
   );
 
