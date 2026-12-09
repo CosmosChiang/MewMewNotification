@@ -432,6 +432,26 @@ small {
   color: #666;
 }
 
+.diagnostics-section {
+  margin-top: 20px;
+  padding: 16px;
+  border: 1px solid #d7dce2;
+  border-radius: 8px;
+  background: #f8fafc;
+}
+
+.diagnostics-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px;
+  margin-top: 12px;
+}
+
+.diagnostics-actions button {
+  min-height: 36px;
+  padding: 8px 14px;
+}
+
 .section-footer {
   margin-top: 24px;
   padding-top: 16px;

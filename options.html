@@ -262,6 +262,19 @@
           
           <h4 id="supportTitle">Support:</h4>
           <p id="supportText">If you encounter any issues or have suggestions, please contact support.</p>
+          <section class="diagnostics-section" aria-labelledby="diagnosticsTitle">
+            <h4 id="diagnosticsTitle">Safe diagnostics</h4>
+            <p id="diagnosticsDescription">Detailed diagnostics are off by default. When enabled, up to 100 sanitized events are kept locally for seven days and are never uploaded automatically.</p>
+            <label class="checkbox-label" for="diagnosticsEnabled">
+              <input type="checkbox" id="diagnosticsEnabled" disabled>
+              <span id="diagnosticsEnabledLabel">Enable local detailed diagnostics</span>
+            </label>
+            <div class="diagnostics-actions">
+              <button type="button" id="exportDiagnosticsBtn">Export diagnostics</button>
+              <button type="button" id="clearDiagnosticsBtn">Clear diagnostics</button>
+            </div>
+            <div id="diagnosticsStatus" class="status-message" role="status" aria-live="polite"></div>
+          </section>
         </div>
       </div>
     </div>
@@ -275,6 +288,7 @@
   
   <script src="scripts/shared/i18n.js"></script>
   <script src="scripts/shared/config-manager.js"></script>
+  <script src="scripts/shared/diagnostics-schema.js"></script>
   <script src="scripts/options.js"></script>
 </body>
 </html>

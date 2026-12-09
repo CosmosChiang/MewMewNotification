@@ -761,5 +761,41 @@
   "privacyTitle": {
     "message": "隱私權：",
     "description": "Privacy heading in About"
+  },
+  "diagnosticsTitle": {
+    "message": "安全診斷"
+  },
+  "diagnosticsDescription": {
+    "message": "詳細診斷預設為關閉。啟用後，最多 100 筆已淨化事件只會在此裝置保留七天；你可隨時清除或停用，且不會自動上傳。匯出的健康快照不含憑證、伺服器身分、議題內容或原始錯誤。"
+  },
+  "diagnosticsEnabledLabel": {
+    "message": "啟用本機詳細診斷"
+  },
+  "exportDiagnostics": {
+    "message": "匯出診斷"
+  },
+  "clearDiagnostics": {
+    "message": "清除診斷"
+  },
+  "diagnosticsEnabledSuccess": {
+    "message": "已啟用詳細診斷。"
+  },
+  "diagnosticsDisabledSuccess": {
+    "message": "已停用詳細診斷並刪除保留事件。"
+  },
+  "diagnosticsUpdateError": {
+    "message": "無法更新診斷設定。"
+  },
+  "diagnosticsClearedSuccess": {
+    "message": "已清除保留的診斷事件。"
+  },
+  "diagnosticsClearError": {
+    "message": "無法清除診斷事件。"
+  },
+  "diagnosticsExportSuccess": {
+    "message": "已匯出診斷快照，分享前請先檢查 JSON。"
+  },
+  "diagnosticsExportError": {
+    "message": "診斷快照遭拒或無法匯出。"
   }
 }

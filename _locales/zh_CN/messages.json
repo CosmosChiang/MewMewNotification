@@ -761,5 +761,41 @@
   "privacyTitle": {
     "message": "隐私：",
     "description": "Privacy heading in About"
+  },
+  "diagnosticsTitle": {
+    "message": "安全诊断"
+  },
+  "diagnosticsDescription": {
+    "message": "详细诊断默认关闭。启用后，最多 100 条已净化事件只会在此设备保留七天；您可随时清除或停用，且不会自动上传。导出的健康快照不含凭据、服务器身份、议题内容或原始错误。"
+  },
+  "diagnosticsEnabledLabel": {
+    "message": "启用本地详细诊断"
+  },
+  "exportDiagnostics": {
+    "message": "导出诊断"
+  },
+  "clearDiagnostics": {
+    "message": "清除诊断"
+  },
+  "diagnosticsEnabledSuccess": {
+    "message": "已启用详细诊断。"
+  },
+  "diagnosticsDisabledSuccess": {
+    "message": "已停用详细诊断并删除保留事件。"
+  },
+  "diagnosticsUpdateError": {
+    "message": "无法更新诊断设置。"
+  },
+  "diagnosticsClearedSuccess": {
+    "message": "已清除保留的诊断事件。"
+  },
+  "diagnosticsClearError": {
+    "message": "无法清除诊断事件。"
+  },
+  "diagnosticsExportSuccess": {
+    "message": "已导出诊断快照，分享前请检查 JSON。"
+  },
+  "diagnosticsExportError": {
+    "message": "诊断快照被拒绝或无法导出。"
   }
 }

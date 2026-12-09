@@ -1,4 +1,7 @@
+/* global DiagnosticsSchema */
+
 const PRIVACY_NOTICE_VERSION = 1;
+const DIAGNOSTICS_SETTING_KEY = 'diagnosticsEnabledV1';
 const PRIVACY_CONSENT_KEY = 'privacyNoticeConsentV1';
 
 class OptionsManager {
@@ -15,7 +18,7 @@ class OptionsManager {
   async init() {
     await this.loadLanguage();
     await this.loadSettings();
-    await this.loadPrivacyConsent();
+    await Promise.all([this.loadPrivacyConsent(), this.loadDiagnosticsSetting()]);
     
     // Initialize language options dynamically (with fallback to static options)
     await this.initializeLanguageOptions();
@@ -64,6 +67,70 @@ class OptionsManager {
     this.showStatus(statusId, 'error', this.translate('privacyConsentRequired'));
     document.getElementById('privacyNoticeAcknowledged').focus();
     return false;
+  }
+
+  async loadDiagnosticsSetting() {
+    const checkbox = document.getElementById('diagnosticsEnabled');
+    try {
+      const settings = await chrome.storage.local.get([DIAGNOSTICS_SETTING_KEY]);
+      checkbox.checked = settings?.[DIAGNOSTICS_SETTING_KEY] === true;
+    } catch {
+      this.showStatus('diagnosticsStatus', 'error', this.translate('diagnosticsUpdateError'));
+    } finally {
+      checkbox.disabled = false;
+    }
+  }
+
+  async setDiagnosticsEnabled(checkbox) {
+    const enabled = checkbox.checked;
+    checkbox.disabled = true;
+    try {
+      const response = await chrome.runtime.sendMessage({ action: 'setDiagnosticsEnabled', enabled });
+      if (!response?.success) throw new Error('diagnosticsUnsafe');
+      const key = response.enabled ? 'diagnosticsEnabledSuccess' : 'diagnosticsDisabledSuccess';
+      this.showStatus('diagnosticsStatus', 'success', this.translate(key));
+    } catch {
+      await this.loadDiagnosticsSetting();
+      this.showStatus('diagnosticsStatus', 'error', this.translate('diagnosticsUpdateError'));
+    } finally {
+      checkbox.disabled = false;
+    }
+  }
+
+  async clearDiagnostics() {
+    try {
+      const response = await chrome.runtime.sendMessage({ action: 'clearDiagnosticEvents' });
+      if (!response?.success) throw new Error('diagnosticsUnsafe');
+      this.showStatus('diagnosticsStatus', 'success', this.translate('diagnosticsClearedSuccess'));
+    } catch {
+      this.showStatus('diagnosticsStatus', 'error', this.translate('diagnosticsClearError'));
+    }
+  }
+
+  async exportDiagnostics() {
+    try {
+      const response = await chrome.runtime.sendMessage({ action: 'getDiagnostics' });
+      if (!response?.success || !DiagnosticsSchema.isSnapshot(response.diagnostics)) {
+        throw new Error('diagnosticsUnsafe');
+      }
+      const snapshot = response.diagnostics;
+      const stamp = snapshot.generatedAt.slice(0, 19).replaceAll('-', '').replaceAll(':', '').replace('T', '-');
+      const url = URL.createObjectURL(new Blob([JSON.stringify(snapshot, null, 2)], { type: 'application/json' }));
+      const anchor = document.createElement('a');
+      try {
+        anchor.href = url;
+        anchor.download = `mewmew-diagnostics-${stamp}.json`;
+        document.body.appendChild(anchor);
+        anchor.click();
+      } finally {
+        anchor.remove();
+        setTimeout(() => URL.revokeObjectURL(url), 1000);
+      }
+
+      this.showStatus('diagnosticsStatus', 'success', this.translate('diagnosticsExportSuccess'));
+    } catch {
+      this.showStatus('diagnosticsStatus', 'error', this.translate('diagnosticsExportError'));
+    }
   }
 
   async loadLanguage(languageOverride) {
@@ -632,6 +699,11 @@ class OptionsManager {
       'privacyNoticeSummary': 'privacyNoticeSummary',
       'privacyPolicyLink': 'privacyPolicyLink',
       'aboutPrivacyPolicyLink': 'privacyPolicyLink',
+      'diagnosticsTitle': 'diagnosticsTitle',
+      'diagnosticsDescription': 'diagnosticsDescription',
+      'diagnosticsEnabledLabel': 'diagnosticsEnabledLabel',
+      'exportDiagnosticsBtn': 'exportDiagnostics',
+      'clearDiagnosticsBtn': 'clearDiagnostics',
       'privacyNoticeAcknowledgedLabel': 'privacyNoticeAcknowledgedLabel',
       'privacyTitle': 'privacyTitle',
       'notificationSettingsTitle': 'notificationSettings',
@@ -961,6 +1033,12 @@ class OptionsManager {
       void this.acknowledgePrivacyNotice(event.currentTarget);
     });
 
+    document.getElementById('diagnosticsEnabled').addEventListener('change', event => {
+      void this.setDiagnosticsEnabled(event.currentTarget);
+    });
+    document.getElementById('clearDiagnosticsBtn').addEventListener('click', () => this.clearDiagnostics());
+    document.getElementById('exportDiagnosticsBtn').addEventListener('click', () => this.exportDiagnostics());
+
     // Test connection button
     document.getElementById('testConnectionBtn').addEventListener('click', () => {
       this.testConnection();
@@ -1013,6 +1091,9 @@ class OptionsManager {
     chrome.storage.onChanged.addListener((changes, namespace) => {
       if (namespace === 'local' && changes[PRIVACY_CONSENT_KEY]) {
         this.updatePrivacyConsent(changes[PRIVACY_CONSENT_KEY].newValue);
+      }
+      if (namespace === 'local' && changes[DIAGNOSTICS_SETTING_KEY]) {
+        document.getElementById('diagnosticsEnabled').checked = changes[DIAGNOSTICS_SETTING_KEY].newValue === true;
       }
       if (namespace === 'sync' && changes.language) {
         this.loadLanguage().then(() => {

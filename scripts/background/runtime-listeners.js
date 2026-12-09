@@ -3,7 +3,7 @@
 
 const ALARM_NAME = 'redmine-notification-check';
 
-function registerRuntimeListeners(notificationManager) {
+function registerRuntimeListeners(notificationManager, diagnostics) {
   async function ensurePeriodicAlarm() {
     await notificationManager.loadSettings({ notifyPermissionRecovery: true });
     const intervalMinutes = notificationManager.settings.checkInterval || 15;
@@ -29,6 +29,7 @@ function registerRuntimeListeners(notificationManager) {
 
   chrome.runtime.onStartup.addListener(() => {
     console.log('MewMewNotification extension started');
+    void diagnostics.refresh().catch(() => console.warn('Could not prune local diagnostic events'));
     ensurePeriodicAlarm()
       .then(() => notificationManager.requestSync('startup'))
       .catch(error => console.error('Startup synchronization failed:', error));
@@ -71,6 +72,9 @@ function registerRuntimeListeners(notificationManager) {
 
   // Message handlers
   chrome.runtime.onMessage.addListener((request, sender, sendResponse) => {
+    const diagnosticResponse = diagnostics.handleMessage(request, sender, notificationManager, sendResponse);
+    if (diagnosticResponse !== null) return diagnosticResponse;
+
     const getErrorMessage = error => error?.message || String(error);
 
     const handleAsyncResponse = (task, errorMapper = getErrorMessage) => {
