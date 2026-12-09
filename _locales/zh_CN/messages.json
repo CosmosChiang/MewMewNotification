@@ -733,5 +733,33 @@
   "issueWriteRefreshRequired": { "message": "已保存更改。请先重新加载问题详情，再进行下一次更改。" },
   "reloadIssueDetails": { "message": "重新加载问题详情" },
   "allowIssueRetry": { "message": "确认已检查 Redmine" },
-  "confirmIssueRetryAfterVerification": { "message": "请确认已在 Redmine 检查问题，且下次只提交仍需应用的更改。" }
+  "confirmIssueRetryAfterVerification": { "message": "请确认已在 Redmine 检查问题，且下次只提交仍需应用的更改。" },
+  "privacyNoticeTitle": {
+    "message": "隐私声明",
+    "description": "Privacy disclosure heading in Options"
+  },
+  "privacyNoticeSummary": {
+    "message": "API 密钥只保存在本地扩展程序存储空间。议题数据仅与您配置的 Redmine 服务器直接交换，扩展程序开发者不会收集或共享这些数据。",
+    "description": "Concise privacy disclosure in Options"
+  },
+  "privacyPolicyLink": {
+    "message": "阅读隐私政策",
+    "description": "Link to the public privacy policy"
+  },
+  "privacyNoticeAcknowledgedLabel": {
+    "message": "我已阅读并确认第 1 版隐私声明。",
+    "description": "Privacy acknowledgement checkbox label"
+  },
+  "privacyConsentRequired": {
+    "message": "测试连接或保存 Redmine 设置前，请先确认当前隐私声明。",
+    "description": "Privacy acknowledgement validation message"
+  },
+  "privacyConsentSaveError": {
+    "message": "无法保存隐私确认记录，请重试。",
+    "description": "Privacy acknowledgement storage error"
+  },
+  "privacyTitle": {
+    "message": "隐私：",
+    "description": "Privacy heading in About"
+  }
 }

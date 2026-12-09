@@ -166,3 +166,5 @@ A: MewMewNotification implements comprehensive security measures:
 This project is licensed under the [MIT License](LICENSE).
 
 © 2025 MewMewNotification
+
+[Privacy Policy](PRIVACY.md)

@@ -173,3 +173,5 @@ A: MewMewNotification 實施了全面的安全措施：
 本專案採用 [MIT 授權條款](LICENSE)。
 
 © 2025 MewMewNotification
+
+[隱私權政策](PRIVACY.md)

@@ -742,5 +742,33 @@
   "issueWriteRefreshRequired": { "message": "Your changes were saved. Reload issue details before making another change." },
   "reloadIssueDetails": { "message": "Reload issue details" },
   "allowIssueRetry": { "message": "Confirm that I checked Redmine" },
-  "confirmIssueRetryAfterVerification": { "message": "Confirm that you checked Redmine and that your next submission contains only changes that still need to be applied." }
+  "confirmIssueRetryAfterVerification": { "message": "Confirm that you checked Redmine and that your next submission contains only changes that still need to be applied." },
+  "privacyNoticeTitle": {
+    "message": "Privacy notice",
+    "description": "Privacy disclosure heading in Options"
+  },
+  "privacyNoticeSummary": {
+    "message": "Your API key stays in local extension storage. Issue data is exchanged directly with your configured Redmine server and is not collected or shared by the extension developer.",
+    "description": "Concise privacy disclosure in Options"
+  },
+  "privacyPolicyLink": {
+    "message": "Read the privacy policy",
+    "description": "Link to the public privacy policy"
+  },
+  "privacyNoticeAcknowledgedLabel": {
+    "message": "I have read and acknowledge privacy notice version 1.",
+    "description": "Privacy acknowledgement checkbox label"
+  },
+  "privacyConsentRequired": {
+    "message": "Acknowledge the current privacy notice before testing or saving Redmine settings.",
+    "description": "Privacy acknowledgement validation message"
+  },
+  "privacyConsentSaveError": {
+    "message": "The privacy acknowledgement could not be saved. Please try again.",
+    "description": "Privacy acknowledgement storage error"
+  },
+  "privacyTitle": {
+    "message": "Privacy:",
+    "description": "Privacy heading in About"
+  }
 }

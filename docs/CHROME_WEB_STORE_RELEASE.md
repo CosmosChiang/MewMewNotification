@@ -28,7 +28,7 @@ Review `docs/webstore-listing.md` and all five PNG files for each locale under `
 - [ ] `mewmewnotification-promo-marquee.png` is uploaded as the optional marquee promotional image.
 - [ ] Promotional images are uploaded once as shared locale-neutral artwork; they contain no locale-specific copy.
 - [ ] English, Traditional Chinese, Simplified Chinese, and Japanese listings are all reviewed in the Dashboard preview.
-- [ ] Privacy disclosure remains consistent with runtime behavior: no collection or sale of user data; API keys remain only in local extension storage and do not synchronize across devices.
+- [ ] Privacy disclosure remains consistent with runtime behavior: no collection or sale of user data; API keys remain only in local extension storage and do not synchronize across devices. Verify the published URL and notice version against the [privacy policy](../PRIVACY.md).
 - [ ] Permission justification covers storage for settings and notification state, notifications for desktop alerts, alarms for polling and retries, background mode for polling after the last Chrome window closes, and optional host access for the Redmine server entered by the user.
 - [ ] Listing copy does not claim universal desktop notification buttons. Open issue and Mark read buttons are platform-dependent.
 - [ ] Mark read is understood as changing retained extension notification state only; it does not mutate the Redmine issue.

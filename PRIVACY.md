@@ -1,0 +1,46 @@
+# MewMewNotification Privacy Policy
+
+Privacy notice version: 1
+
+MewMewNotification is a Chrome extension that connects directly from your browser to a Redmine server that you configure. This policy describes the data handled by extension releases that declare privacy notice version 1.
+
+## Data handled
+
+The extension handles the Redmine server URL and API key that you enter, the verified Redmine user and project metadata returned by that server, and issue data needed to provide notifications and issue actions. Issue data can include issue identifiers, subjects, projects, assignees, statuses, priorities, update timestamps, notification history, read state, and change summaries.
+
+The extension also stores operational preferences and local state such as language, check interval, notification filters, quiet hours, synchronization health, cursors, and a privacy acknowledgement record.
+
+## Storage
+
+- The Redmine API key is stored only in Chrome extension local storage on the current browser profile. It is not written to synchronized storage.
+- Notification history, issue state, profile-scoped synchronization data, health data, and the privacy acknowledgement are stored in local extension storage.
+- Non-sensitive preferences, including the configured Redmine URL and notification preferences, can be stored in Chrome synchronized extension storage.
+
+The privacy acknowledgement contains only its notice version and acceptance timestamp. It does not contain credentials, server responses, or issue data.
+
+## Communication
+
+The extension sends requests directly from your browser to the Redmine server URL that you configure. Requests include the API key required by Redmine and the minimum parameters needed for issue synchronization or an action you request.
+
+MewMewNotification does not operate an intermediary service and does not transmit Redmine data to the extension developer. HTTPS is recommended. If you explicitly configure an HTTP server, the connection is not protected by HTTPS and the extension displays a warning.
+
+## Collection and sharing
+
+The extension developer does not collect, sell, rent, or share your API key, Redmine data, notification history, or usage data. The extension does not include advertising, analytics, or telemetry services.
+
+Chrome and your configured Redmine server may process data under their own policies. Their operation is outside this extension's control.
+
+## Retention and deletion
+
+Data remains in extension storage until it is replaced by newer state, removed by retention limits, cleared through extension controls, removed by Chrome, or deleted when the extension is uninstalled. You can clear retained notification history from the Popup and reset extension settings from Options. You can also remove all extension data by uninstalling the extension or clearing its site/extension storage in Chrome.
+
+Removing a Redmine configuration or extension data does not delete data from the Redmine server. Use Redmine's own controls for server-side data.
+
+## Changes
+
+If this policy changes in a way that requires a new acknowledgement, the privacy notice version will increase and Options will ask you to acknowledge the updated notice before the next Redmine connection test or settings change. Existing configured background synchronization is not disabled solely because an updated notice has not yet been acknowledged.
+
+## Contact
+
+Questions or privacy concerns can be submitted through the project's public issue tracker:
+https://github.com/CosmosChiang/MewMewNotification/issues

@@ -30,6 +30,23 @@
           <input type="password" id="apiKey" placeholder="Your Redmine API key">
           <small id="apiKeyHelp">You can find your API key in your Redmine account settings</small>
         </div>
+        <section class="privacy-notice" id="privacyNotice" aria-labelledby="privacyNoticeTitle">
+          <h3 id="privacyNoticeTitle">Privacy notice</h3>
+          <p id="privacyNoticeSummary">Your API key stays in local extension storage. Issue data is exchanged directly with your configured Redmine server and is not collected or shared by the extension developer.</p>
+          <p>
+            <a
+              id="privacyPolicyLink"
+              href="https://github.com/CosmosChiang/MewMewNotification/blob/main/PRIVACY.md"
+              target="_blank"
+              rel="noopener noreferrer"
+            >Read the privacy policy</a>
+          </p>
+          <label class="checkbox-label">
+            <input type="checkbox" id="privacyNoticeAcknowledged">
+            <span id="privacyNoticeAcknowledgedLabel">I have read and acknowledge privacy notice version 1.</span>
+          </label>
+          <div id="privacyConsentStatus" class="status-message" role="status"></div>
+        </section>
         <button id="testConnectionBtn" class="test-btn">Test Connection</button>
         <div id="connectionStatus" class="status-message"></div>
         <div class="section-footer">
@@ -217,6 +234,15 @@
               <p id="aboutVersion"></p>
             </div>
           </div>
+          <h4 id="privacyTitle">Privacy:</h4>
+          <p>
+            <a
+              id="aboutPrivacyPolicyLink"
+              href="https://github.com/CosmosChiang/MewMewNotification/blob/main/PRIVACY.md"
+              target="_blank"
+              rel="noopener noreferrer"
+            >Read the privacy policy</a>
+          </p>
           <p id="aboutDescription">MewMewNotification - Chrome 擴充功能，用於更高效、穩定地接收與管理 Redmine 通知。</p>
           
           <h4 id="featuresTitle">Features:</h4>

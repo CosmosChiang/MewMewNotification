@@ -140,6 +140,7 @@ describe('OptionsManager', () => {
 
     elements = {
       connectionStatus: createMockElement(),
+      privacyNoticeAcknowledged: createMockElement({ focus: jest.fn() }),
       redmineStatus: createMockElement(),
       notificationsStatus: createMockElement(),
       saveNotificationsBtn: createMockElement(),
@@ -216,6 +217,7 @@ describe('OptionsManager', () => {
     OptionsManager.prototype.init = jest.fn();
 
     manager = new OptionsManager();
+    manager.updatePrivacyConsent({ version: 1, acceptedAt: 1 });
     manager.translate = jest.fn((key) => key);
     manager.settings = {
       redmineUrl: '',
@@ -347,6 +349,53 @@ describe('OptionsManager', () => {
     expect(elements.notificationsStatus.textContent).toBe('notificationSettingsSaved');
     expect(elements.saveNotificationsBtn.disabled).toBe(false);
     expect(elements.saveNotificationsBtn.textContent).toBe('saveNotificationSettings');
+  });
+
+  test.each([undefined, { version: 0, acceptedAt: 1 }, { version: 1, acceptedAt: 0 }])(
+    'blocks Redmine setup without current privacy acknowledgement (%j)',
+    async consent => {
+      chrome.storage.local.get.mockResolvedValue({ privacyNoticeConsentV1: consent });
+      await manager.loadPrivacyConsent();
+      await manager.testConnection();
+      await manager.saveRedmineSettings();
+
+      expect(elements.privacyNoticeAcknowledged.focus).toHaveBeenCalled();
+      expect(chrome.permissions.request).not.toHaveBeenCalled();
+      expect(chrome.runtime.sendMessage).not.toHaveBeenCalled();
+      expect(chrome.storage.sync.set).not.toHaveBeenCalled();
+      expect(chrome.storage.local.set).not.toHaveBeenCalled();
+    }
+  );
+
+  test('records acknowledgement locally before enabling Redmine setup', async () => {
+    manager.updatePrivacyConsent(null);
+    const checkbox = elements.privacyNoticeAcknowledged;
+    checkbox.checked = true;
+
+    await manager.acknowledgePrivacyNotice(checkbox);
+
+    expect(chrome.storage.local.set).toHaveBeenCalledWith({
+      privacyNoticeConsentV1: { version: 1, acceptedAt: expect.any(Number) }
+    });
+    expect(chrome.storage.sync.set).not.toHaveBeenCalled();
+    expect(manager.hasCurrentPrivacyConsent).toBe(true);
+    expect(checkbox.disabled).toBe(true);
+  });
+
+  test('keeps Redmine setup blocked when acknowledgement cannot be saved', async () => {
+    manager.updatePrivacyConsent(null);
+    const checkbox = elements.privacyNoticeAcknowledged;
+    checkbox.checked = true;
+    chrome.storage.local.set.mockRejectedValue(new Error('storage unavailable'));
+
+    await manager.acknowledgePrivacyNotice(checkbox);
+    await manager.saveRedmineSettings();
+
+    expect(elements.privacyConsentStatus.textContent).toBe('privacyConsentSaveError');
+    expect(checkbox.checked).toBe(false);
+    expect(checkbox.disabled).toBe(false);
+    expect(chrome.storage.sync.set).not.toHaveBeenCalled();
+    expect(chrome.permissions.request).not.toHaveBeenCalled();
   });
 
   test('saves Redmine settings to sync/local storage and requests origin permission', async () => {
