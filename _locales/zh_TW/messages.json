@@ -733,5 +733,33 @@
   "issueWriteRefreshRequired": { "message": "已儲存變更。請先重新載入議題詳細資料，再進行下一次變更。" },
   "reloadIssueDetails": { "message": "重新載入議題詳細資料" },
   "allowIssueRetry": { "message": "確認已檢查 Redmine" },
-  "confirmIssueRetryAfterVerification": { "message": "請確認已在 Redmine 檢查議題，且下次只提交仍需套用的變更。" }
+  "confirmIssueRetryAfterVerification": { "message": "請確認已在 Redmine 檢查議題，且下次只提交仍需套用的變更。" },
+  "privacyNoticeTitle": {
+    "message": "隱私權聲明",
+    "description": "Privacy disclosure heading in Options"
+  },
+  "privacyNoticeSummary": {
+    "message": "API 金鑰只會保存在本機擴充功能儲存空間。議題資料僅與您設定的 Redmine 伺服器直接交換，擴充功能開發者不會收集或分享這些資料。",
+    "description": "Concise privacy disclosure in Options"
+  },
+  "privacyPolicyLink": {
+    "message": "閱讀隱私權政策",
+    "description": "Link to the public privacy policy"
+  },
+  "privacyNoticeAcknowledgedLabel": {
+    "message": "我已閱讀並確認第 1 版隱私權聲明。",
+    "description": "Privacy acknowledgement checkbox label"
+  },
+  "privacyConsentRequired": {
+    "message": "測試連線或儲存 Redmine 設定前，請先確認目前的隱私權聲明。",
+    "description": "Privacy acknowledgement validation message"
+  },
+  "privacyConsentSaveError": {
+    "message": "無法儲存隱私權確認紀錄，請再試一次。",
+    "description": "Privacy acknowledgement storage error"
+  },
+  "privacyTitle": {
+    "message": "隱私權：",
+    "description": "Privacy heading in About"
+  }
 }

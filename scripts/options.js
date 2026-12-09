@@ -1,7 +1,11 @@
+const PRIVACY_NOTICE_VERSION = 1;
+const PRIVACY_CONSENT_KEY = 'privacyNoticeConsentV1';
+
 class OptionsManager {
   constructor() {
     this.i18n = new globalThis.I18nManager();
     this.settings = {};
+    this.hasCurrentPrivacyConsent = false;
     this.availableNotificationProjects = [];
     this.projectLoadRevision = 0;
     this.statusHideTimers = new Map();
@@ -11,6 +15,7 @@ class OptionsManager {
   async init() {
     await this.loadLanguage();
     await this.loadSettings();
+    await this.loadPrivacyConsent();
     
     // Initialize language options dynamically (with fallback to static options)
     await this.initializeLanguageOptions();
@@ -20,6 +25,45 @@ class OptionsManager {
     this.setupEventListeners();
     await this.syncConfiguredPermissionStatus();
     await this.loadNotificationProjects();
+  }
+
+  updatePrivacyConsent(consent) {
+    this.hasCurrentPrivacyConsent = consent?.version === PRIVACY_NOTICE_VERSION
+      && Number.isFinite(consent.acceptedAt) && consent.acceptedAt > 0;
+    const checkbox = document.getElementById('privacyNoticeAcknowledged');
+    checkbox.checked = this.hasCurrentPrivacyConsent;
+    checkbox.disabled = this.hasCurrentPrivacyConsent;
+  }
+
+  async loadPrivacyConsent() {
+    try {
+      const stored = await chrome.storage.local.get([PRIVACY_CONSENT_KEY]);
+      this.updatePrivacyConsent(stored?.[PRIVACY_CONSENT_KEY]);
+    } catch {
+      this.updatePrivacyConsent(null);
+    }
+  }
+
+  async acknowledgePrivacyNotice(checkbox) {
+    if (!checkbox.checked || this.hasCurrentPrivacyConsent) return;
+    checkbox.disabled = true;
+    const consent = { version: PRIVACY_NOTICE_VERSION, acceptedAt: Date.now() };
+    try {
+      await chrome.storage.local.set({ [PRIVACY_CONSENT_KEY]: consent });
+      this.updatePrivacyConsent(consent);
+      document.getElementById('privacyConsentStatus').style.display = 'none';
+    } catch {
+      this.updatePrivacyConsent(null);
+      this.showStatus('privacyConsentStatus', 'error', this.translate('privacyConsentSaveError'));
+      checkbox.focus();
+    }
+  }
+
+  requirePrivacyConsent(statusId) {
+    if (this.hasCurrentPrivacyConsent) return true;
+    this.showStatus(statusId, 'error', this.translate('privacyConsentRequired'));
+    document.getElementById('privacyNoticeAcknowledged').focus();
+    return false;
   }
 
   async loadLanguage(languageOverride) {
@@ -584,6 +628,12 @@ class OptionsManager {
       'apiKeyLabel': 'apiKey',
       'apiKeyHelp': 'apiKeyHelp',
       'testConnectionBtn': 'testConnection',
+      'privacyNoticeTitle': 'privacyNoticeTitle',
+      'privacyNoticeSummary': 'privacyNoticeSummary',
+      'privacyPolicyLink': 'privacyPolicyLink',
+      'aboutPrivacyPolicyLink': 'privacyPolicyLink',
+      'privacyNoticeAcknowledgedLabel': 'privacyNoticeAcknowledgedLabel',
+      'privacyTitle': 'privacyTitle',
       'notificationSettingsTitle': 'notificationSettings',
       'checkIntervalLabel': 'checkInterval',
       'enableNotificationsLabel': 'enableDesktopNotifications',
@@ -907,6 +957,10 @@ class OptionsManager {
       button.addEventListener('keydown', event => this.handleTabKeydown(event));
     });
 
+    document.getElementById('privacyNoticeAcknowledged').addEventListener('change', event => {
+      void this.acknowledgePrivacyNotice(event.currentTarget);
+    });
+
     // Test connection button
     document.getElementById('testConnectionBtn').addEventListener('click', () => {
       this.testConnection();
@@ -957,6 +1011,9 @@ class OptionsManager {
 
     // Listen for storage changes
     chrome.storage.onChanged.addListener((changes, namespace) => {
+      if (namespace === 'local' && changes[PRIVACY_CONSENT_KEY]) {
+        this.updatePrivacyConsent(changes[PRIVACY_CONSENT_KEY].newValue);
+      }
       if (namespace === 'sync' && changes.language) {
         this.loadLanguage().then(() => {
           this.updateUI();
@@ -1026,6 +1083,7 @@ class OptionsManager {
   }
 
   async testConnection() {
+    if (!this.requirePrivacyConsent('connectionStatus')) return;
     const button = document.getElementById('testConnectionBtn');
     const statusDiv = document.getElementById('connectionStatus');
     
@@ -1100,6 +1158,7 @@ class OptionsManager {
   }
 
   async saveRedmineSettings() {
+    if (!this.requirePrivacyConsent('redmineStatus')) return;
     const button = document.getElementById('saveRedmineBtn');
     
     // Get Redmine form values with proper sanitization
