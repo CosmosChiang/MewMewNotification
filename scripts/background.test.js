@@ -123,7 +123,7 @@ function loadBackgroundModule(chromeMock) {
       })
     }),
     importScripts: (...files) => {
-      for (const file of files.filter(file => file.startsWith('scripts/background/'))) {
+      for (const file of files.filter(file => file.startsWith('scripts/background/') || file === 'scripts/shared/diagnostics-schema.js')) {
         const modulePath = path.join(__dirname, '..', file);
         vm.runInContext(instrument(modulePath), context, { filename: modulePath });
       }

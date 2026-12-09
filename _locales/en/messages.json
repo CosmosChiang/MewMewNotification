@@ -770,5 +770,41 @@
   "privacyTitle": {
     "message": "Privacy:",
     "description": "Privacy heading in About"
+  },
+  "diagnosticsTitle": {
+    "message": "Safe diagnostics"
+  },
+  "diagnosticsDescription": {
+    "message": "Detailed diagnostics are off by default. When enabled, up to 100 sanitized events are kept only on this device for seven days. You can clear or disable them at any time, and nothing is uploaded automatically. Exported health snapshots exclude credentials, server identity, issue content, and raw errors."
+  },
+  "diagnosticsEnabledLabel": {
+    "message": "Enable local detailed diagnostics"
+  },
+  "exportDiagnostics": {
+    "message": "Export diagnostics"
+  },
+  "clearDiagnostics": {
+    "message": "Clear diagnostics"
+  },
+  "diagnosticsEnabledSuccess": {
+    "message": "Detailed diagnostics enabled."
+  },
+  "diagnosticsDisabledSuccess": {
+    "message": "Detailed diagnostics disabled and retained events deleted."
+  },
+  "diagnosticsUpdateError": {
+    "message": "Could not update the diagnostics setting."
+  },
+  "diagnosticsClearedSuccess": {
+    "message": "Retained diagnostic events cleared."
+  },
+  "diagnosticsClearError": {
+    "message": "Could not clear diagnostic events."
+  },
+  "diagnosticsExportSuccess": {
+    "message": "Diagnostic snapshot exported. Review the JSON before sharing it."
+  },
+  "diagnosticsExportError": {
+    "message": "The diagnostic snapshot was rejected or could not be exported."
   }
 }

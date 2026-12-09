@@ -761,5 +761,41 @@
   "privacyTitle": {
     "message": "プライバシー：",
     "description": "Privacy heading in About"
+  },
+  "diagnosticsTitle": {
+    "message": "安全な診断"
+  },
+  "diagnosticsDescription": {
+    "message": "詳細診断は既定で無効です。有効にすると、サニタイズ済みイベントを最大 100 件、この端末だけに 7 日間保持します。いつでも消去または無効化でき、自動送信は行いません。エクスポートする状態スナップショットには認証情報、サーバー識別情報、チケット内容、生のエラーを含めません。"
+  },
+  "diagnosticsEnabledLabel": {
+    "message": "ローカル詳細診断を有効にする"
+  },
+  "exportDiagnostics": {
+    "message": "診断をエクスポート"
+  },
+  "clearDiagnostics": {
+    "message": "診断を消去"
+  },
+  "diagnosticsEnabledSuccess": {
+    "message": "詳細診断を有効にしました。"
+  },
+  "diagnosticsDisabledSuccess": {
+    "message": "詳細診断を無効にし、保持イベントを削除しました。"
+  },
+  "diagnosticsUpdateError": {
+    "message": "診断設定を更新できませんでした。"
+  },
+  "diagnosticsClearedSuccess": {
+    "message": "保持していた診断イベントを消去しました。"
+  },
+  "diagnosticsClearError": {
+    "message": "診断イベントを消去できませんでした。"
+  },
+  "diagnosticsExportSuccess": {
+    "message": "診断スナップショットをエクスポートしました。共有前に JSON を確認してください。"
+  },
+  "diagnosticsExportError": {
+    "message": "診断スナップショットが拒否されたか、エクスポートできませんでした。"
   }
 }

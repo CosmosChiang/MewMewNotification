@@ -15,7 +15,8 @@ const DESKTOP_MAPPING_TTL_MS = 7 * 24 * 60 * 60 * 1000;
 const MAX_DESKTOP_MAPPINGS = 100;
 
 class NotificationManager {
-  constructor() {
+  constructor({ recordSyncResult } = {}) {
+    this.recordSyncResult = recordSyncResult;
     this.notifications = new Map();
     this.notificationHistoryStorageKey = NOTIFICATION_HISTORY_STORAGE_KEY;
     this.notificationHistoryLimit = MAX_NOTIFICATION_HISTORY_ITEMS;
@@ -1295,9 +1296,18 @@ class NotificationManager {
 
   requestSync(trigger = 'unknown', { force = false } = {}) {
     if (this.checkPromise) return this.checkPromise;
-    this.checkPromise = this.checkNotifications({ trigger, force }).finally(() => {
-      this.checkPromise = null;
-    });
+    this.checkPromise = this.checkNotifications({ trigger, force })
+      .then(async result => {
+        try {
+          await this.recordSyncResult?.(result);
+        } catch {
+          console.warn('Could not retain a local diagnostic event');
+        }
+        return result;
+      })
+      .finally(() => {
+        this.checkPromise = null;
+      });
     return this.checkPromise;
   }
 

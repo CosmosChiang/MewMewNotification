@@ -18,6 +18,16 @@ The extension also stores operational preferences and local state such as langua
 
 The privacy acknowledgement contains only its notice version and acceptance timestamp. It does not contain credentials, server responses, or issue data.
 
+## Optional diagnostics
+
+Detailed diagnostics are disabled by default. If you explicitly enable them in Options, the extension stores only sanitized structured events in local extension storage. Each event contains a timestamp, a schema version, and a fixed synchronization outcome code. At most 100 events are retained, and events older than seven days are removed.
+
+You can clear retained diagnostic events without disabling future capture, or disable diagnostics to immediately delete all retained events. The extension does not automatically upload diagnostic data and has no telemetry or diagnostic backend.
+
+You can create a diagnostic JSON export even while event retention is disabled. The exported health snapshot can include the extension and diagnostic schema versions, configuration booleans, transport scheme, permission and alarm state, synchronization timestamps and safe error codes, aggregate record counts, diagnostic settings, and a locally bound irreversible server fingerprint. It does not include API keys, full URLs or hostnames, server scope, binding or profile identifiers, issue identifiers or titles, comments, project or user names, request headers, response bodies, raw errors, or stacks.
+
+An export leaves the device only when you explicitly download it. Review the JSON before deciding whether to share it with another person.
+
 ## Communication
 
 The extension sends requests directly from your browser to the Redmine server URL that you configure. Requests include the API key required by Redmine and the minimum parameters needed for issue synchronization or an action you request.

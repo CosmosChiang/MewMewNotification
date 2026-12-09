@@ -48,7 +48,9 @@ async function loadBackground(baseFetch, { local, sync } = {}) {
     notifications: { create() {}, clear(_id, callback) { callback?.(true); }, getAll() {}, onClicked: noopEvent, onButtonClicked: noopEvent, onClosed: noopEvent },
     alarms: { create() {}, clear(_name, callback) { callback?.(true); }, get(_name, callback) { callback?.(undefined); }, onAlarm: noopEvent },
     runtime: {
-      onInstalled: noopEvent, onStartup: noopEvent, onMessage: noopEvent, openOptionsPage() {},
+      id: 'test', onInstalled: noopEvent, onStartup: noopEvent,
+      onMessage: { addListener: jest.fn() }, openOptionsPage() {},
+      getManifest: () => ({ version: '1.5.5', manifest_version: 3, permissions: ['alarms', 'background', 'notifications', 'storage'] }),
       getURL: relative => new URL(relative, 'chrome-extension://test/').href
     },
     tabs: { create: async () => {} }
@@ -204,6 +206,63 @@ describe('fake Redmine HTTP integration', () => {
       expect(notification.title).toBe(`#${notification.issueId}: Team B issue ${notification.issueId}`);
       expect(notification.profileId).toBe(cache.profileId);
     }
+  });
+
+  test('exports only safe local diagnostic data, with bounded opt-in events', async () => {
+    const now = Date.now();
+    const event = timestamp => ({ schemaVersion: 1, timestamp: new Date(timestamp).toISOString(), code: 'success' });
+    const { notificationManager, chrome } = await loadBackground(fetch, {
+      sync: { redmineUrl: baseUrl, enableNotifications: false },
+      local: { apiKey: 'integration-token', diagnosticEventsV1: [event(now)] }
+    });
+    const [handler] = chrome.runtime.onMessage.addListener.mock.calls[0];
+    const send = (action, payload = {}, sender = { id: 'test' }) => new Promise(resolve => {
+      handler({ action, ...payload }, sender, resolve);
+    });
+
+    const read = jest.spyOn(chrome.storage.local, 'get');
+    await expect(send('getDiagnostics', {}, { id: 'other-extension' })).resolves.toEqual({
+      success: false, error: 'unauthorizedDiagnostics'
+    });
+    await expect(send('getDiagnostics', { key: 'apiKey' })).resolves.toEqual({
+      success: false, error: 'diagnosticsUnsafe'
+    });
+    expect(read).not.toHaveBeenCalled();
+
+    const initial = await send('getDiagnostics');
+    expect(initial).toMatchObject({ success: true, diagnostics: { diagnostics: { enabled: false }, events: [] } });
+    expect((await chrome.storage.local.get(['diagnosticEventsV1'])).diagnosticEventsV1).toBeUndefined();
+
+    await expect(send('setDiagnosticsEnabled', { enabled: true })).resolves.toEqual({ success: true, enabled: true });
+    const expired = event(now - 8 * 24 * 60 * 60 * 1000);
+    await chrome.storage.local.set({
+      diagnosticEventsV1: [expired, { ...event(now), apiKey: 'integration-token' },
+        ...Array.from({ length: 100 }, (_, index) => event(now - 1000 + index))]
+    });
+    await expect(notificationManager.requestSync('diagnostic-check')).resolves.toMatchObject({ success: true });
+
+    const exported = await send('getDiagnostics');
+    const snapshot = exported.diagnostics;
+    expect(exported.success).toBe(true);
+    expect(snapshot.profile).toEqual({ active: true, serverFingerprint: expect.stringMatching(/^[a-f0-9]{16}$/) });
+    expect(snapshot.configuration).toMatchObject({ redmineConfigured: true, apiKeyConfigured: true, transportScheme: 'http' });
+    expect(snapshot.counts.notifications).toBe(25);
+    expect(snapshot.events).toHaveLength(100);
+    expect(snapshot.events).not.toContainEqual(expired);
+    expect(Date.parse(snapshot.events.at(-1).timestamp)).toBeGreaterThanOrEqual(now);
+    for (const value of [baseUrl, 'integration-token', 'Team A issue 1', 'tester']) {
+      expect(JSON.stringify(snapshot)).not.toContain(value);
+    }
+
+    await expect(send('clearDiagnosticEvents')).resolves.toEqual({ success: true });
+    await expect(send('getDiagnostics')).resolves.toMatchObject({
+      success: true, diagnostics: { diagnostics: { enabled: true }, events: [] }
+    });
+    await Promise.all([notificationManager.requestSync('while-disabling'), send('setDiagnosticsEnabled', { enabled: false })]);
+    await expect(send('getDiagnostics')).resolves.toMatchObject({
+      success: true, diagnostics: { diagnostics: { enabled: false }, events: [] }
+    });
+    expect((await chrome.storage.local.get(['diagnosticEventsV1'])).diagnosticEventsV1).toBeUndefined();
   });
 
   test('replays an interrupted commit with the same Redmine response', async () => {
