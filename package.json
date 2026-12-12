@@ -9,7 +9,7 @@
   },
   "dependencies": {},
   "devDependencies": {
-    "@fission-ai/openspec": "^2.2.0",
+    "@fission-ai/openspec": "^2.3.0",
     "adm-zip": "^0.6.1",
     "eslint": "^10.16.0",
     "globals": "^17.15.0",
